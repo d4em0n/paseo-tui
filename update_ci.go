@@ -232,6 +232,8 @@ func newGitHubHTTPClient() *http.Client {
 			return errors.New("unsafe GitHub download redirect")
 		}
 		req.Header.Del("Authorization")
+		req.Header.Del("Referer")
+		req.Header.Del("Cookie")
 		return nil
 	}}
 }
@@ -291,10 +293,7 @@ func (g *ciGitHub) get(ctx context.Context, path string, limit int64, archive bo
 	g.triedToken = true
 	token, authErr := g.loadToken(ctx)
 	if authErr != nil {
-		if archive || status.code == 403 || status.code == 401 {
-			return nil, authErr
-		}
-		return data, err
+		return nil, authErr
 	}
 	g.token = token
 	data, err = g.one(ctx, path, limit, archive)

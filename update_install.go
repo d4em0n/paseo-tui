@@ -140,6 +140,18 @@ func sudoTool(names ...string) (string, error) {
 // temporary file supplied by a caller. Root creates a random file in the
 // trusted destination directory. Verified bytes travel over stdin to tee;
 // the old path is untouched until the same-directory rename succeeds.
+func privilegedInstallEnv() []string {
+	// A privileged file replacement has no reason to inherit API keys,
+	// GitHub auth, SSH agent sockets, or provider credentials.
+	env := []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
+	for _, name := range []string{"TERM", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES"} {
+		if value := os.Getenv(name); value != "" {
+			env = append(env, name+"="+value)
+		}
+	}
+	return env
+}
+
 func sudoAtomicWrite(dest string, data []byte, mode string) error {
 	if dest != "/usr/local/bin/paseo-tui" && dest != "/usr/local/bin/paseo-tui.paseo-update.json" {
 		return errors.New("administrator install path is not supported")
@@ -173,6 +185,7 @@ func sudoAtomicWrite(dest string, data []byte, mode string) error {
 	}
 	run := func(input io.Reader, output io.Writer, args ...string) error {
 		cmd := exec.Command(sudo, append([]string{"--"}, args...)...)
+		cmd.Env = privilegedInstallEnv()
 		cmd.Stdin = input
 		cmd.Stdout = output
 		cmd.Stderr = os.Stderr
@@ -189,6 +202,7 @@ func sudoAtomicWrite(dest string, data []byte, mode string) error {
 	}
 	defer func() {
 		cmd := exec.Command(sudo, "-n", "--", rm, "-f", temp)
+		cmd.Env = privilegedInstallEnv()
 		cmd.Stderr = io.Discard
 		cmd.Stdout = io.Discard
 		_ = cmd.Run()

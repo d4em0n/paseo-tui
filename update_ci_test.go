@@ -236,8 +236,10 @@ func TestGitHubAuthAndRedirect(t *testing.T) {
 	original.Header.Set("Authorization", "Bearer test-secret")
 	redirect, _ := http.NewRequest("GET", "https://storage.example.test/signed", nil)
 	redirect.Header.Set("Authorization", "Bearer test-secret")
+	redirect.Header.Set("Referer", "https://storage.example.test/signed?secret=private")
+	redirect.Header.Set("Cookie", "session=secret")
 	client := newGitHubHTTPClient()
-	if err := client.CheckRedirect(redirect, []*http.Request{original}); err != nil || redirect.Header.Get("Authorization") != "" {
+	if err := client.CheckRedirect(redirect, []*http.Request{original}); err != nil || redirect.Header.Get("Authorization") != "" || redirect.Header.Get("Referer") != "" || redirect.Header.Get("Cookie") != "" {
 		t.Fatal("redirect leaked credential")
 	}
 	redirect.URL = &url.URL{Scheme: "http", Host: "storage.example.test"}
@@ -459,5 +461,17 @@ func TestReplaceRunningExecutable(t *testing.T) {
 	_ = in.Close()
 	if err := cmd.Wait(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPrivilegeBoundaryDoesNotInheritCredentials(t *testing.T) {
+	t.Setenv("GH_TOKEN", "sentinel-gh-token")
+	t.Setenv("GITHUB_TOKEN", "sentinel-github-token")
+	t.Setenv("PASEO_PASSWORD", "sentinel-paseo")
+	t.Setenv("SSH_AUTH_SOCK", "sentinel-ssh")
+	for _, entry := range privilegedInstallEnv() {
+		if strings.Contains(entry, "sentinel-") {
+			t.Fatal("privileged install subprocess inherited a secret")
+		}
 	}
 }
