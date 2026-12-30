@@ -179,6 +179,7 @@ type Model struct {
 	subTabs map[string][]tabItem               // workspace -> opened subagent tabs
 	selSub  *subRef                            // focused provider-subagent tab (selectedID is its parent)
 	subList *SubList
+	subSync *subTimelineSync
 
 	sel        selection
 	sideScroll int // extra sidebar scroll from the mouse wheel
@@ -486,7 +487,7 @@ func (m *Model) handleBridge(b BridgeMsg) tea.Cmd {
 		}
 		m.applyEvent(b)
 	case "subagent_update":
-		m.applySubUpdate(b.Payload)
+		return m.applySubUpdate(b.Payload)
 	case "project_update":
 		// projects without workspaces only arrive here after the initial snapshot
 		var p struct {
@@ -592,6 +593,7 @@ func (m *Model) watch() tea.Cmd {
 	}
 	m.switchTranscript(m.currentKey())
 	m.watchGen++
+	m.subSync = nil
 	m.historyRefreshing = m.streamID != ""
 	m.historyOlderLoading = false
 	m.historyError = ""
@@ -612,7 +614,7 @@ func (m *Model) watch() tea.Cmd {
 		if !m.connected {
 			return unwatch
 		}
-		return tea.Batch(unwatch, m.fetchSubTimeline(*ref))
+		return tea.Batch(unwatch, m.beginSubTimeline(*ref))
 	}
 	fields := watchFields(gen, id, m.historyCursor)
 	watch := func() tea.Msg {
@@ -1310,22 +1312,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case subTimelineMsg:
-		if r := m.selSub; r == nil || *r != msg.ref || msg.gen != m.watchGen {
-			return m, nil
-		}
-		if msg.err != nil {
-			m.historyRefreshing = false
-			m.setStatus("Subagent transcript: "+msg.err.Error(), true)
-			return m, nil
-		}
-		m.historyReady, m.historyRefreshing = true, false
-		m.timeline = NewTimeline()
-		m.render.Reset()
-		for _, it := range msg.rows {
-			m.timeline.Apply(it)
-		}
-		m.refreshViewport()
-		return m, nil
+		cmd := m.applySubTimeline(msg)
+		return m, cmd
 
 	case newAgentDoneMsg:
 		m.endRestartOperation(msg.restartTracked)

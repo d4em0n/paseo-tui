@@ -90,11 +90,95 @@ type subagentListMsg struct {
 	err      error
 }
 
+type subTimelineRow struct {
+	Item     json.RawMessage `json:"item"`
+	Seq      uint64          `json:"seq"`
+	SeqStart *uint64         `json:"seqStart"`
+	SeqEnd   *uint64         `json:"seqEnd"`
+}
+
+func (r subTimelineRow) position() timelinePosition {
+	start, end := r.Seq, r.Seq
+	if r.SeqStart != nil {
+		start = *r.SeqStart
+	}
+	if r.SeqEnd != nil {
+		end = max(r.Seq, *r.SeqEnd)
+	}
+	return timelinePosition{Start: start, End: end}
+}
+
 type subTimelineMsg struct {
-	gen  uint64
-	ref  subRef
-	rows []json.RawMessage
-	err  error
+	br    *Bridge
+	gen   uint64
+	ref   subRef
+	epoch string
+	end   *timelineCursor
+	rows  []subTimelineRow
+	err   error
+}
+
+type subLiveItem struct {
+	epoch string
+	seq   uint64
+	item  json.RawMessage
+}
+
+// Provider-child live events arrive independently of their projected tail
+// request. Keep only bounded in-flight data scoped to the active watch.
+// A fresh snapshot after an overflow or epoch change is safer than trying
+// to append an incomplete or different-epoch sequence to the old transcript.
+const (
+	maxSubPendingRows  = 2048
+	maxSubPendingBytes = 8 << 20
+)
+
+type subTimelineSync struct {
+	ref         subRef
+	br          *Bridge
+	gen         uint64
+	epoch       string
+	pending     bool
+	overflow    bool
+	bytes       int
+	buffer      []subLiveItem
+	snapshotEnd *uint64
+	liveSeen    map[uint64]bool
+}
+
+func (s *subTimelineSync) matches(m *Model) bool {
+	return s != nil && m.selSub != nil && *m.selSub == s.ref &&
+		m.br == s.br && m.watchGen == s.gen && m.connected
+}
+
+func (s *subTimelineSync) seen(seq uint64) bool {
+	return s.snapshotEnd != nil && seq <= *s.snapshotEnd || s.liveSeen[seq]
+}
+
+func (s *subTimelineSync) rememberLive(seq uint64) {
+	// A delayed packet older than this bounded set causes a fresh snapshot,
+	// not a potentially incorrect duplicate or a silent loss.
+	if s.liveSeen == nil || len(s.liveSeen) >= maxSubPendingRows {
+		s.liveSeen = make(map[uint64]bool)
+	}
+	s.liveSeen[seq] = true
+}
+
+func (s *subTimelineSync) resetBuffer() {
+	s.buffer, s.bytes, s.overflow = nil, 0, false
+}
+
+func (s *subTimelineSync) bufferLive(e subLiveItem) {
+	if s.overflow {
+		return
+	}
+	if len(s.buffer) >= maxSubPendingRows || len(e.item) > maxSubPendingBytes-s.bytes {
+		s.resetBuffer()
+		s.overflow = true
+		return
+	}
+	s.buffer = append(s.buffer, e)
+	s.bytes += len(e.item)
 }
 
 func (m *Model) fetchSubagents(parentID string) tea.Cmd {
@@ -122,36 +206,137 @@ func (m *Model) fetchSubTimeline(ref subRef) tea.Cmd {
 	return func() tea.Msg {
 		data, err := br.Call("subagentTimeline", map[string]any{"agentId": ref.ParentID, "subagentId": ref.SubID}, 30*time.Second)
 		var res struct {
-			Rows []struct {
-				Item json.RawMessage `json:"item"`
-			} `json:"rows"`
-			Error *string `json:"error"`
+			Epoch string           `json:"epoch"`
+			End   *timelineCursor  `json:"endCursor"`
+			Rows  []subTimelineRow `json:"rows"`
+			Error *string          `json:"error"`
 		}
-		var items []json.RawMessage
 		if err == nil {
 			err = json.Unmarshal(data, &res)
 			if err == nil && res.Error != nil && *res.Error != "" {
 				err = fmt.Errorf("%s", *res.Error)
 			}
-			for _, r := range res.Rows {
-				items = append(items, r.Item)
+			if err == nil && (res.Epoch == "" || res.End != nil && res.End.Epoch != res.Epoch) {
+				err = fmt.Errorf("invalid provider subagent timeline epoch")
 			}
 		}
-		return subTimelineMsg{gen: gen, ref: ref, rows: items, err: err}
+		return subTimelineMsg{br: br, gen: gen, ref: ref, epoch: res.Epoch, end: res.End, rows: res.Rows, err: err}
 	}
 }
 
+// beginSubTimeline starts a new scoped reconciliation. Existing cached
+// history stays visible until the authoritative tail and intervening live
+// events can be installed atomically.
+func (m *Model) beginSubTimeline(ref subRef) tea.Cmd {
+	m.subSync = &subTimelineSync{ref: ref, br: m.br, gen: m.watchGen, pending: true}
+	m.historyRefreshing = true
+	return m.fetchSubTimeline(ref)
+}
+
+func (m *Model) applySubLive(s *subTimelineSync, e subLiveItem) {
+	if m.historyCursor != nil && m.historyCursor.Epoch == e.epoch && e.seq <= m.historyCursor.Seq {
+		return
+	}
+	m.timeline.ApplyPosition(e.item, timelinePosition{Start: e.seq, End: e.seq})
+	m.historyCursor = &timelineCursor{Epoch: e.epoch, Seq: e.seq}
+	s.rememberLive(e.seq)
+}
+
+// applySubTimeline merges projected snapshot rows with canonical live
+// sequence numbers. A projected row can cover several live chunks, so
+// the response's end cursor (not message ID or text) is the dedup boundary.
+func (m *Model) applySubTimeline(msg subTimelineMsg) tea.Cmd {
+	s := m.subSync
+	if !s.matches(m) || !s.pending || msg.br != s.br || msg.gen != s.gen || msg.ref != s.ref {
+		return nil
+	}
+	if msg.err != nil {
+		// The old implementation displayed live items while a fetch failed.
+		// Retain that useful partial view if the buffered epoch is coherent,
+		// but do not append another epoch to cached history.
+		if !s.overflow && len(s.buffer) != 0 {
+			epoch := s.buffer[0].epoch
+			safe := m.historyCursor == nil || m.historyCursor.Epoch == epoch
+			for _, e := range s.buffer {
+				if e.epoch != epoch {
+					safe = false
+					break
+				}
+			}
+			if safe {
+				sort.SliceStable(s.buffer, func(i, j int) bool { return s.buffer[i].seq < s.buffer[j].seq })
+				for _, e := range s.buffer {
+					m.applySubLive(s, e)
+				}
+			}
+		}
+		s.pending = false
+		s.epoch = "" // the next live item can trigger a fresh authoritative fetch
+		s.resetBuffer()
+		m.historyRefreshing = false
+		m.setStatus("Subagent transcript: "+msg.err.Error(), true)
+		m.refreshViewport()
+		return nil
+	}
+	retry := s.overflow
+	for _, e := range s.buffer {
+		if e.epoch != msg.epoch {
+			retry = true
+			break
+		}
+	}
+	if retry {
+		// The new tail request starts after the observed updates were
+		// committed, so it can recover omitted rows/epoch without guessing
+		// which old chunks are safe to keep. Buffer new arrivals again.
+		s.resetBuffer()
+		return m.fetchSubTimeline(s.ref)
+	}
+
+	m.timeline = NewTimeline()
+	m.render.Reset()
+	m.historyCursor, m.historyStart, m.historyHasOlder = nil, nil, false
+	if msg.end != nil {
+		m.historyCursor = &timelineCursor{Epoch: msg.epoch, Seq: msg.end.Seq}
+	}
+	for _, row := range msg.rows {
+		pos := row.position()
+		m.timeline.ApplyPosition(row.Item, pos)
+		if m.historyCursor == nil || pos.End > m.historyCursor.Seq {
+			m.historyCursor = &timelineCursor{Epoch: msg.epoch, Seq: pos.End}
+		}
+	}
+	s.snapshotEnd, s.liveSeen = nil, nil
+	if m.historyCursor != nil {
+		seq := m.historyCursor.Seq
+		s.snapshotEnd = &seq
+	}
+	// A server response may overlap a sequence already sent on the event
+	// subscription, and several asynchronous messages may be batched.
+	sort.SliceStable(s.buffer, func(i, j int) bool { return s.buffer[i].seq < s.buffer[j].seq })
+	for _, e := range s.buffer {
+		m.applySubLive(s, e)
+	}
+	s.resetBuffer()
+	s.epoch, s.pending = msg.epoch, false
+	m.historyReady, m.historyRefreshing, m.historyError = true, false, ""
+	m.refreshViewport()
+	return nil
+}
+
 // applySubUpdate handles agent.provider_subagents.update payloads.
-func (m *Model) applySubUpdate(raw json.RawMessage) {
+func (m *Model) applySubUpdate(raw json.RawMessage) tea.Cmd {
 	var p struct {
 		Kind          string          `json:"kind"`
 		Subagent      *ProviderSub    `json:"subagent"`
 		ParentAgentID string          `json:"parentAgentId"`
 		SubagentID    string          `json:"subagentId"`
 		Item          json.RawMessage `json:"item"`
+		Epoch         string          `json:"epoch"`
+		Seq           *uint64         `json:"seq"`
 	}
 	if json.Unmarshal(raw, &p) != nil {
-		return
+		return nil
 	}
 	switch p.Kind {
 	case "upsert":
@@ -164,11 +349,37 @@ func (m *Model) applySubUpdate(raw json.RawMessage) {
 	case "remove":
 		delete(m.subs[p.ParentAgentID], p.SubagentID)
 	case "timeline":
-		if r := m.selSub; r != nil && r.ParentID == p.ParentAgentID && r.SubID == p.SubagentID {
-			m.timeline.Apply(p.Item)
-			m.refreshViewport()
+		r := m.selSub
+		if r == nil || r.ParentID != p.ParentAgentID || r.SubID != p.SubagentID ||
+			p.Seq == nil || p.Epoch == "" || len(p.Item) == 0 || !m.connected || m.br == nil {
+			return nil
 		}
+		e := subLiveItem{epoch: p.Epoch, seq: *p.Seq, item: p.Item}
+		s := m.subSync
+		if !s.matches(m) || !s.pending && s.epoch != e.epoch {
+			cmd := m.beginSubTimeline(*r)
+			m.subSync.bufferLive(e)
+			return cmd
+		}
+		if s.pending {
+			s.bufferLive(e)
+			return nil
+		}
+		if m.historyCursor != nil && m.historyCursor.Epoch == e.epoch && e.seq <= m.historyCursor.Seq {
+			if s.seen(e.seq) {
+				return nil
+			}
+			// A previously unseen older live sequence (e.g. reordered
+			// delivery) cannot be safely appended behind newer text.
+			// Refetch the persisted projection instead of dropping it.
+			cmd := m.beginSubTimeline(*r)
+			m.subSync.bufferLive(e)
+			return cmd
+		}
+		m.applySubLive(s, e)
+		m.refreshViewport()
 	}
+	return nil
 }
 
 // ---------- what belongs to an agent ----------
