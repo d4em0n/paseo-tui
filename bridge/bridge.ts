@@ -240,7 +240,7 @@ async function doConnect(): Promise<void> {
       }
     });
     if (client !== c) return;
-    emit({ type: "connected", host: describeDaemonTarget(target) });
+    emit({ type: "connected", host: describeDaemonTarget(target), daemonHostname: c.getLastServerInfoMessage()?.hostname ?? "" });
     watcher.setClient(c);
     await observeAgents(c);
     if (client !== c) return;

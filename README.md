@@ -352,3 +352,20 @@ The fork's CI workflow publishes development archives for Windows, Linux and
 macOS (amd64 and arm64) in the `paseo-tui-ci` Actions artifact with SHA-256
 checksums. These are not signed upstream releases and do not use upstream
 release signing or publishing credentials.
+
+
+### Clickable files and links in Tern
+
+The transcript emits OSC 8 terminal hyperlinks for web URLs and file paths,
+including Markdown link labels, inline paths and Read/Write/Edit tool headings.
+In Tern, Ctrl-click (Command-click on macOS), or use plain click if configured in
+Settings → General → Links. Program links must be allowed in Settings →
+Terminal → Security → Program links. Tern opens files in its native editor;
+HTTP(S) links use your Tern link preference. A diagnostic suffix such as
+`src/main.go:42:8` remains in the label and opens the file itself.
+
+Relative file paths resolve against the selected agent's working directory,
+not where paseo-tui was launched. For file links, run paseo-tui on the same
+machine as the Paseo daemon (for example, in Tern's remote Linux terminal).
+SSH, relay, or unmatched network-host paths stay plain text so they cannot
+accidentally open an unrelated local file. HTTPS links still work.

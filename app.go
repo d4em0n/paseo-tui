@@ -92,6 +92,7 @@ type Model struct {
 
 	// connection
 	local     bool
+	fileLinks bool // daemon and terminal share a filesystem host (direct connection)
 	connected bool
 	down      bool
 	downCode  string
@@ -317,8 +318,14 @@ func (m *Model) handleBridge(b BridgeMsg) tea.Cmd {
 	switch b.Type {
 	case "hello":
 		m.local = strings.HasPrefix(b.Host, "home ")
+		m.fileLinks = m.local
 	case "connected":
 		m.connected, m.down, m.downMsg, m.connState = true, false, "", "connected"
+		fileLinks := daemonFileLinks(b.Host, b.DaemonHostname, m.local)
+		if m.fileLinks != fileLinks {
+			m.fileLinks = fileLinks
+			m.refreshViewport()
+		}
 		if (m.watchBridge != m.br || m.selSub != nil) && m.currentKey() != "" {
 			return m.watch()
 		}
@@ -984,6 +991,10 @@ func (m Model) permBox(a Agent, w int) string {
 
 func (m *Model) refreshViewport() {
 	atBottom := m.follow || m.vp.AtBottom()
+	m.render.links = linkContext{files: m.fileLinks}
+	if a := m.current(); a != nil && m.streamID == m.currentKey() && m.selSub == nil {
+		m.render.links.cwd = a.Cwd
+	}
 	content := m.render.Render(m.timeline)
 	if strings.TrimSpace(content) == "" && m.current() != nil {
 		text := "No activity yet."

@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import net from "node:net";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 const root = path.resolve(import.meta.dirname, "..");
@@ -81,7 +81,7 @@ test("real daemon + bundled bridge: 70 MB history, paging, freshness, live and r
       child.stdin.write(JSON.stringify({id:requestId,op,...fields})+"\n");
       return next(m=>m.type==="res" && m.id===requestId,after).then(m=>{assert.equal(m.ok,true,m.error);return m.data;});
     };
-    await next(m=>m.type==="connected");
+    assert.equal((await next(m=>m.type==="connected")).daemonHostname, hostname());
     await next(m=>m.type==="agents" && m.agents.some(x=>x.id===a.id));
     let mark=messages.length;
     await send("watch",{agentId:a.id,watchGen:1});

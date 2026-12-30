@@ -27,28 +27,29 @@ type Bridge struct {
 
 // BridgeMsg is one line from the bridge.
 type BridgeMsg struct {
-	Type          string             `json:"type"`
-	Host          string             `json:"host"`
-	State         string             `json:"state"`
-	Code          string             `json:"code"`
-	Message       string             `json:"message"`
-	AgentID       string             `json:"agentId"`
-	Agents        []Snapshot         `json:"agents"`
-	Workspaces    []Workspace        `json:"workspaces"`
-	EmptyProjects []EmptyProject     `json:"emptyProjects"`
-	Items         []json.RawMessage  `json:"items"`
-	Positions     []timelinePosition `json:"positions"`
-	WatchGen      uint64             `json:"watchGen"`
-	Cursor        *timelineCursor    `json:"cursor"`
-	Start         *timelineCursor    `json:"start"`
-	HasOlder      bool               `json:"hasOlder"`
-	Event         json.RawMessage    `json:"event"`
-	Timestamp     string             `json:"timestamp"`
-	ID            int                `json:"id"`
-	OK            bool               `json:"ok"`
-	Error         string             `json:"error"`
-	Data          json.RawMessage    `json:"data"`
-	Payload       json.RawMessage    `json:"payload"`
+	Type           string             `json:"type"`
+	Host           string             `json:"host"`
+	DaemonHostname string             `json:"daemonHostname"`
+	State          string             `json:"state"`
+	Code           string             `json:"code"`
+	Message        string             `json:"message"`
+	AgentID        string             `json:"agentId"`
+	Agents         []Snapshot         `json:"agents"`
+	Workspaces     []Workspace        `json:"workspaces"`
+	EmptyProjects  []EmptyProject     `json:"emptyProjects"`
+	Items          []json.RawMessage  `json:"items"`
+	Positions      []timelinePosition `json:"positions"`
+	WatchGen       uint64             `json:"watchGen"`
+	Cursor         *timelineCursor    `json:"cursor"`
+	Start          *timelineCursor    `json:"start"`
+	HasOlder       bool               `json:"hasOlder"`
+	Event          json.RawMessage    `json:"event"`
+	Timestamp      string             `json:"timestamp"`
+	ID             int                `json:"id"`
+	OK             bool               `json:"ok"`
+	Error          string             `json:"error"`
+	Data           json.RawMessage    `json:"data"`
+	Payload        json.RawMessage    `json:"payload"`
 }
 
 type bridgeRes struct {

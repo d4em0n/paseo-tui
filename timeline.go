@@ -252,12 +252,14 @@ type Renderer struct {
 	Verbose  bool
 	Hints    bool // keyboard hints, e.g. "t to show"
 	darkMode bool
+	links    linkContext
 }
 
 type cached struct {
 	rev, width int
 	thk, verb  bool
 	out        string
+	links      linkContext
 }
 
 func NewRenderer(dark bool) *Renderer {
@@ -337,11 +339,11 @@ func (r *Renderer) Render(t *Timeline) string {
 }
 
 func (r *Renderer) entry(e *Entry) string {
-	if c, ok := r.cache[e]; ok && c.rev == e.rev && c.width == r.width && c.thk == r.ShowThk && c.verb == r.Verbose {
+	if c, ok := r.cache[e]; ok && c.rev == e.rev && c.width == r.width && c.thk == r.ShowThk && c.verb == r.Verbose && c.links == r.links {
 		return c.out
 	}
-	out := r.renderEntry(e)
-	r.cache[e] = cached{rev: e.rev, width: r.width, thk: r.ShowThk, verb: r.Verbose, out: out}
+	out := r.links.decorate(r.renderEntry(e), e)
+	r.cache[e] = cached{rev: e.rev, width: r.width, thk: r.ShowThk, verb: r.Verbose, out: out, links: r.links}
 	return out
 }
 
@@ -501,7 +503,7 @@ func (r *Renderer) renderTool(t *ToolEntry) string {
 	}
 	arg = strings.ReplaceAll(homeRelative(arg), "\n", " ⏎ ")
 	head := "  " + toolIcon(t.Status) + " " + sBlue.Bold(true).Render(label) + " " + arg
-	head = lipgloss.NewStyle().MaxWidth(r.width).Render(head)
+	head = truncate(head, r.width)
 	var b strings.Builder
 	b.WriteString(head)
 	if t.Error != "" && t.Status == "failed" {
