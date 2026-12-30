@@ -24,6 +24,7 @@ const maxLinkBytes = 4096
 type linkContext struct {
 	cwd   string
 	files bool
+	tern  bool // Tern accepts scheme-less file references with a location suffix
 }
 
 type transcriptLink struct {
@@ -128,17 +129,63 @@ func webHref(s string) string {
 	return href
 }
 
-var lineSuffix = regexp.MustCompile(`:[0-9]+(?::[0-9]+)?$`)
-var pathLineFragment = regexp.MustCompile(`#L[0-9]+(?:C[0-9]+)?$`)
-var lineFragment = regexp.MustCompile(`^L[0-9]+(?:C[0-9]+)?$`)
+var lineSuffix = regexp.MustCompile(`:[0-9]+(?::[0-9]+|-[0-9]+)?$`)
+var pathLineFragment = regexp.MustCompile(`#L[0-9]+(?:C[0-9]+)?(?:-L[0-9]+(?:C[0-9]+)?)?$`)
+var lineFragment = regexp.MustCompile(`^L[0-9]+(?:C[0-9]+)?(?:-L[0-9]+(?:C[0-9]+)?)?$`)
 var uriScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 
-// fileHref preserves the visible :line[:column] suffix, but links to the file
-// itself. Tern's CLI documents line navigation, its file URI does not.
+// splitLocation recognizes diagnostics and GitHub-style line references.
+// Prefer an existing literal file (including one with ':' or '#' in its
+// actual name) over guessing that the suffix is a location.
+func (c linkContext) splitLocation(s string) (path, location string) {
+	i := pathLineFragment.FindStringIndex(s)
+	if i == nil {
+		i = lineSuffix.FindStringIndex(s)
+	}
+	if i == nil || i[0] == 0 {
+		return s, ""
+	}
+	if literal := c.absoluteLinkPath(s); literal != "" {
+		if _, err := os.Stat(literal); err == nil {
+			return s, ""
+		}
+	}
+	return s[:i[0]], s[i[0]:]
+}
+
+func (c linkContext) absoluteLinkPath(s string) string {
+	if s == "" || strings.HasPrefix(s, `\\`) || strings.HasPrefix(s, "//") || unsafeLinkText(s) {
+		return ""
+	}
+	if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return ""
+		}
+		s = filepath.Join(home, s[2:])
+	}
+	if !filepath.IsAbs(s) {
+		if !filepath.IsAbs(c.cwd) || unsafeLinkText(c.cwd) {
+			return ""
+		}
+		s = filepath.Join(c.cwd, s)
+	}
+	s = filepath.Clean(s)
+	// No UNC/network shares or Windows device paths.
+	if !filepath.IsAbs(s) || strings.HasPrefix(s, `\\`) || unsafeLinkText(s) {
+		return ""
+	}
+	return s
+}
+
+// fileHref keeps the full diagnostic label. Tern's native file-reference
+// syntax opens a specified line/range; ordinary terminal file URIs open the
+// file itself without interpreting the location as part of its filename.
 func (c linkContext) fileHref(s string, explicit bool) string {
 	if !c.files || s == "" || len(s) > maxLinkBytes || unsafeLinkText(s) {
 		return ""
 	}
+	location := ""
 	if strings.HasPrefix(s, "file://") {
 		u, err := url.Parse(s)
 		if err != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") ||
@@ -151,54 +198,63 @@ func (c linkContext) fileHref(s string, explicit bool) string {
 			s = s[1:]
 		}
 		s = filepath.FromSlash(s)
+		if !filepath.IsAbs(s) {
+			return ""
+		}
+		if u.Fragment != "" {
+			location = "#" + u.Fragment
+		} else if lineSuffix.MatchString(u.EscapedPath()) {
+			s, location = c.splitLocation(s)
+		}
 	} else {
-		// Reject other URI schemes, but permit native drive-letter paths.
-		// Strip a numeric diagnostic suffix before checking the scheme.
-		s = lineSuffix.ReplaceAllString(pathLineFragment.ReplaceAllString(s, ""), "")
-		if uriScheme.MatchString(s) && filepath.VolumeName(s) == "" {
+		raw := s
+		s, location = c.splitLocation(s)
+		// A literal existing filename containing a diagnostic-like colon
+		// may have been preserved. Validate its base too, not the suffix.
+		schemeCheck := s
+		if location == "" {
+			schemeCheck = lineSuffix.ReplaceAllString(pathLineFragment.ReplaceAllString(raw, ""), "")
+		}
+		if uriScheme.MatchString(schemeCheck) && filepath.VolumeName(schemeCheck) == "" {
 			return ""
 		}
 	}
-	if s == "" || strings.HasPrefix(s, `\\`) || strings.HasPrefix(s, "//") {
+
+	abs := c.absoluteLinkPath(s)
+	if abs == "" {
 		return ""
 	}
-	if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, "~\\") {
-		home, err := os.UserHomeDir()
-		if err != nil || home == "" {
+	// Bare prose words and ordinary domains should not turn into links.
+	if !explicit && !filepath.IsAbs(s) && !strings.ContainsAny(s, "/\\") {
+		if strings.HasPrefix(s, "-") {
 			return ""
 		}
-		s = filepath.Join(home, s[2:])
-	}
-	if !filepath.IsAbs(s) {
-		if !filepath.IsAbs(c.cwd) || unsafeLinkText(c.cwd) {
+		if info, err := os.Stat(abs); err != nil || info.IsDir() {
 			return ""
 		}
-		// Bare prose words and ordinary domains should not turn into
-		// links. Existing bare file names (Makefile, README, foo.c) are
-		// recognized; explicit Markdown/tool paths need not exist yet.
-		if !explicit && !strings.ContainsAny(s, "/\\") {
-			if strings.HasPrefix(s, "-") {
-				return ""
-			}
-			if info, err := os.Stat(filepath.Join(c.cwd, s)); err != nil || info.IsDir() {
-				return ""
-			}
-		}
-		s = filepath.Join(c.cwd, s)
 	}
-	s = filepath.Clean(s)
-	// No UNC/network shares or Windows device paths.
-	if !filepath.IsAbs(s) || strings.HasPrefix(s, `\\`) || unsafeLinkText(s) {
-		return ""
-	}
-	p := filepath.ToSlash(s)
+	p := filepath.ToSlash(abs)
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
 	if p == "/" {
 		return ""
 	}
-	href := (&url.URL{Scheme: "file", Path: p}).String()
+	u := &url.URL{Scheme: "file", Path: p}
+	href := u.String()
+	// Tern documents path:line[:col], path:line-line and #Lstart-Lend.
+	// Its scheme-less absolute path + range was verified on a real remote
+	// Tern pane. Use that form only when the pathname needs no URI escaping
+	// (a literal percent or space must keep normal encoded file-URI behavior).
+	// Other terminals, Windows drive paths and escaped names use file://.
+	if c.tern && location != "" && strings.HasPrefix(abs, "/") && p == u.EscapedPath() {
+		if strings.HasPrefix(location, "#L") && strings.Contains(location, "C") {
+			// Tern documents column via :line:col, not #L...C...
+			// When a column range is given navigate to its first point.
+			location = ":" + strings.ReplaceAll(strings.Split(strings.TrimPrefix(location, "#L"), "-L")[0], "C", ":")
+		}
+		href = p + location
+	}
 	if len(href) > maxLinkBytes || unsafeLinkText(href) {
 		return ""
 	}
@@ -273,7 +329,7 @@ func sgrSequence(s string) bool { return sgrPattern.MatchString(s) }
 var webToken = regexp.MustCompile("https?://[^\\s<>\"`'\\[\\]{}|]+")
 var referenceToken = regexp.MustCompile("[^\\s<>\x60\"'()\\[\\]{}|]+")
 var quotedPath = regexp.MustCompile("\x60([^\x60\n]+)\x60")
-var bareFileToken = regexp.MustCompile(`^[\pL\pN_.-]+(?:\.[\pL][\pL\pN_-]*)?(?::[0-9]+(?::[0-9]+)?)?$`)
+var bareFileToken = regexp.MustCompile(`^[\pL\pN_.-]+(?:\.[\pL][\pL\pN_-]*)?(?::[0-9]+(?::[0-9]+|-[0-9]+)?|#L[0-9]+(?:C[0-9]+)?(?:-L[0-9]+(?:C[0-9]+)?)?)?$`)
 
 func trimRef(s string) string {
 	s = strings.TrimRight(s, ".,;!?")

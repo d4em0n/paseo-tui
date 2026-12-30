@@ -991,7 +991,7 @@ func (m Model) permBox(a Agent, w int) string {
 
 func (m *Model) refreshViewport() {
 	atBottom := m.follow || m.vp.AtBottom()
-	m.render.links = linkContext{files: m.fileLinks}
+	m.render.links = linkContext{files: m.fileLinks, tern: os.Getenv("TERN_PANE") != "" || strings.EqualFold(os.Getenv("TERM_PROGRAM"), "Tern")}
 	if a := m.current(); a != nil && m.streamID == m.currentKey() && m.selSub == nil {
 		m.render.links.cwd = a.Cwd
 	}

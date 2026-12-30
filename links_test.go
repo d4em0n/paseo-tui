@@ -237,3 +237,82 @@ func TestCachedChatLinksRetainAgentDirectory(t *testing.T) {
 		t.Fatal("cached A link was changed or replaced by B")
 	}
 }
+
+func TestDiagnosticLineRangesAndTernFileReferences(t *testing.T) {
+	// Use a deterministic POSIX path to test Tern's scheme-less syntax.
+	// The ordinary file URI tests below run on Windows too.
+	c := linkContext{cwd: t.TempDir(), files: true}
+	for _, path := range []string{"debug/work-shmlock-l3/serial.log", "debug/work-shmlock-h3/serial.log", "serial.log", "my space.log"} {
+		p := filepath.Join(c.cwd, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		input, base, location string
+	}{
+		{"debug/work-shmlock-l3/serial.log:487-592", "debug/work-shmlock-l3/serial.log", ":487-592"},
+		{"debug/work-shmlock-h3/serial.log:512-617", "debug/work-shmlock-h3/serial.log", ":512-617"},
+		{"serial.log:487-592", "serial.log", ":487-592"},
+		{"serial.log#L487-L592", "serial.log", "#L487-L592"},
+		{"serial.log:487:8", "serial.log", ":487:8"},
+		{"serial.log:487", "serial.log", ":487"},
+		{"serial.log#L487C8", "serial.log", ":487:8"},
+		{"my space.log:487-592", "my space.log", ":487-592"},
+	}
+	for _, test := range cases {
+		abs := filepath.Join(c.cwd, filepath.FromSlash(test.base))
+		fallback := wantFileURL(abs)
+		if got := c.href(test.input, true); got != fallback {
+			t.Errorf("non-Tern %s = %q, want %s", test.input, got, fallback)
+		}
+		tern := c
+		tern.tern = true
+		expected := fallback
+		if os.PathSeparator == '/' && !strings.Contains(abs, " ") {
+			expected = abs + test.location
+		}
+		if got := tern.href(test.input, true); got != expected {
+			t.Errorf("Tern %s = %q, want %s", test.input, got, expected)
+		}
+		// Validate actual OSC8 output, not just target generation.
+		r := NewRenderer(true)
+		r.SetWidth(140)
+		r.links = tern
+		out := r.entry(&Entry{Kind: "assistant", Text: "See `" + test.input + "`."})
+		hasHref(t, out, expected)
+	}
+	// The file URI's fragment can contain the same line range.
+	uri := wantFileURL(filepath.Join(c.cwd, "serial.log"))
+	tern := c
+	tern.tern = true
+	expected := uri
+	if os.PathSeparator == '/' && !strings.Contains(c.cwd, " ") {
+		expected = filepath.Join(c.cwd, "serial.log") + "#L487-L592"
+	}
+	if got := tern.href(uri+"#L487-L592", true); got != expected {
+		t.Errorf("file URI fragment %q = %q, want %q", uri, got, expected)
+	}
+	// A real literal file name is authoritative even if it resembles a line
+	// range. Windows does not allow literal colons in file names.
+	names := []string{"literal#L487-L592.log", "literal.log#L487-L592"}
+	if os.PathSeparator == '/' {
+		names = append(names, "literal.log:487-592")
+	}
+	for _, name := range names {
+		abs := filepath.Join(c.cwd, name)
+		if err := os.WriteFile(abs, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := tern.href(name, true); got != wantFileURL(abs) {
+			t.Errorf("literal file %s misinterpreted as range: %q", name, got)
+		}
+	}
+	tern.files = false
+	if got := tern.href("serial.log:487-592", true); got != "" {
+		t.Fatalf("remote range produced local link %q", got)
+	}
+}

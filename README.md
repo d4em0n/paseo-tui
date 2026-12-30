@@ -362,7 +362,9 @@ In Tern, Ctrl-click (Command-click on macOS), or use plain click if configured i
 Settings → General → Links. Program links must be allowed in Settings →
 Terminal → Security → Program links. Tern opens files in its native editor;
 HTTP(S) links use your Tern link preference. A diagnostic suffix such as
-`src/main.go:42:8` remains in the label and opens the file itself.
+`src/main.go:42:8`, `serial.log:487-592` or `serial.log#L487-L592` jumps to
+the referenced start line in Tern on a POSIX host, for paths that need no URI
+escaping. Other terminals and escaped filenames open the underlying file.
 
 Relative file paths resolve against the selected agent's working directory,
 not where paseo-tui was launched. For file links, run paseo-tui on the same
