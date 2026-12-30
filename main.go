@@ -22,7 +22,7 @@ func main() {
 	}
 
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Usage: paseo-tui [flags]\n       paseo-tui update [--stable] [--check]\n\nFlags:")
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: paseo-tui [flags]\n       paseo-tui update [--check] [--stable | --allow-cross-built]\n\nFlags:")
 		flag.PrintDefaults()
 	}
 	host := flag.String("host", "", "daemon endpoint (host:port, tcp://, ssh, or pairing URL), e.g. 192.168.1.20:6767")

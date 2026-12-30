@@ -80,6 +80,8 @@ type ciJob struct {
 	Conclusion string    `json:"conclusion"`
 	Started    time.Time `json:"started_at"`
 	Completed  time.Time `json:"completed_at"`
+	RunnerID   int64     `json:"runner_id"`
+	RunnerName string    `json:"runner_name"`
 	Steps      []struct {
 		Name       string `json:"name"`
 		Status     string `json:"status"`
@@ -128,9 +130,10 @@ func (a ciArtifact) trusted(r ciRun, cross ciJob, now time.Time) bool {
 }
 
 type ciCandidate struct {
-	Run      ciRun
-	Artifact ciArtifact
-	MainHead string
+	Run        ciRun
+	Artifact   ciArtifact
+	MainHead   string
+	CrossBuilt bool // explicit development opt-in: Darwin runner never allocated
 }
 
 func (c *ciCandidate) version() string { return ciVersionPrefix + c.Run.HeadSHA[:12] }
@@ -138,6 +141,9 @@ func (c *ciCandidate) url() string {
 	return fmt.Sprintf("https://github.com/%s/actions/runs/%d", repoSlug, c.Run.ID)
 }
 func (c *ciCandidate) status() string {
+	if c.CrossBuilt {
+		return "development macOS cross-build from Ubuntu; Darwin test binaries compiled, NOT native macOS-tested"
+	}
 	if c.Run.Status == "completed" && c.Run.Conclusion == "success" {
 		return "all CI jobs passed"
 	}
@@ -209,6 +215,32 @@ func platformPassed(r ciRun, jobs []ciJob, goos string) (ciJob, bool) {
 		}
 	}
 	return cross, len(required) == 0
+}
+
+// Opt-in fallback only for development Darwin builds whose native runner
+// was never allocated. A failed, started, ambiguously missing or duplicated
+// Mac job can never qualify. Linux tests and all shared gates must pass,
+// including explicit Darwin test compilation and real artifact verification.
+func crossBuiltDarwinPassed(r ciRun, jobs []ciJob) (ciJob, bool) {
+	cross, ok := platformPassed(r, jobs, "linux")
+	if !ok || !cross.stepPassed("Cross-compile Darwin test binaries") || !cross.stepPassed("Verify live CI artifact download") {
+		return ciJob{}, false
+	}
+	count := 0
+	for _, j := range jobs {
+		if j.Name != "Test (macos-latest)" {
+			continue
+		}
+		count++
+		if j.RunID != r.ID || j.HeadSHA != r.HeadSHA || j.Attempt < 1 || j.Attempt > r.Attempt || j.RunnerID != 0 || j.RunnerName != "" || len(j.Steps) != 0 {
+			return ciJob{}, false
+		}
+		unavailable := j.Status == "queued" && j.Conclusion == "" || j.Status == "completed" && j.Conclusion == "cancelled" && !j.Completed.IsZero() && !j.Completed.Before(j.Started)
+		if !unavailable {
+			return ciJob{}, false
+		}
+	}
+	return cross, count == 1
 }
 
 type githubStatusError struct{ code int }
@@ -359,6 +391,9 @@ func (g *ciGitHub) compare(ctx context.Context, base, head string) (string, erro
 }
 
 func latestCI(ctx context.Context, g *ciGitHub, goos string) (*ciCandidate, error) {
+	return latestCIWithPolicy(ctx, g, goos, false)
+}
+func latestCIWithPolicy(ctx context.Context, g *ciGitHub, goos string, allowCrossBuilt bool) (*ciCandidate, error) {
 	if _, _, err := targetTestJob(goos); err != nil {
 		return nil, err
 	}
@@ -389,6 +424,11 @@ func latestCI(ctx context.Context, g *ciGitHub, goos string) (*ciCandidate, erro
 			return nil, errors.New("incomplete GitHub jobs response")
 		}
 		cross, ok := platformPassed(r, response.Jobs, goos)
+		crossBuilt := false
+		if !ok && goos == "darwin" && allowCrossBuilt {
+			cross, ok = crossBuiltDarwinPassed(r, response.Jobs)
+			crossBuilt = ok
+		}
 		if !ok {
 			continue
 		}
@@ -423,9 +463,37 @@ func latestCI(ctx context.Context, g *ciGitHub, goos string) (*ciCandidate, erro
 		if relation != "ahead" && relation != "identical" {
 			continue
 		}
-		return &ciCandidate{Run: r, Artifact: *selected, MainHead: main}, nil
+		return &ciCandidate{Run: r, Artifact: *selected, MainHead: main, CrossBuilt: crossBuilt}, nil
+	}
+	if goos == "darwin" && allowCrossBuilt {
+		return nil, fmt.Errorf("no eligible native-tested or Ubuntu-cross-verified macOS development artifact is available in %s yet", repoSlug)
 	}
 	return nil, fmt.Errorf("no unexpired, %s-verified main CI artifact is available in %s yet", goos, repoSlug)
+}
+
+// Recheck before replacing the installed executable: a previously queued
+// Mac runner may have started or failed while the archive was downloading.
+func revalidateCrossBuiltDarwin(ctx context.Context, g *ciGitHub, c *ciCandidate) error {
+	if !c.CrossBuilt {
+		return nil
+	}
+	var response struct {
+		Jobs  []ciJob `json:"jobs"`
+		Total int     `json:"total_count"`
+	}
+	if err := g.json(ctx, fmt.Sprintf("/actions/runs/%d/jobs?filter=latest&per_page=100", c.Run.ID), &response); err != nil {
+		return err
+	}
+	if response.Total != len(response.Jobs) {
+		return errors.New("incomplete GitHub jobs response")
+	}
+	if _, ok := platformPassed(c.Run, response.Jobs, "darwin"); ok {
+		return nil
+	}
+	if _, ok := crossBuiltDarwinPassed(c.Run, response.Jobs); !ok {
+		return errors.New("macOS CI eligibility changed during download; retry update after native tests finish")
+	}
+	return nil
 }
 
 func isForkCIVersion(v string) bool { return ciVersionPattern.MatchString(v) }
@@ -567,11 +635,14 @@ func validateCIBuildInfo(info *buildinfo.BuildInfo, sha, goos, goarch string) er
 	return nil
 }
 
-func downloadCI(ctx context.Context, g *ciGitHub, c *ciCandidate, goos, goarch string) ([]byte, error) {
+func downloadCIArtifactBytes(ctx context.Context, g *ciGitHub, c *ciCandidate) ([]byte, error) {
 	if !c.Artifact.Expires.After(time.Now()) {
 		return nil, errors.New("CI artifact expired; retry update discovery")
 	}
-	data, err := g.get(ctx, fmt.Sprintf("/actions/artifacts/%d/zip", c.Artifact.ID), maxCIArtifact, true)
+	return g.get(ctx, fmt.Sprintf("/actions/artifacts/%d/zip", c.Artifact.ID), maxCIArtifact, true)
+}
+func downloadCI(ctx context.Context, g *ciGitHub, c *ciCandidate, goos, goarch string) ([]byte, error) {
+	data, err := downloadCIArtifactBytes(ctx, g, c)
 	if err != nil {
 		return nil, err
 	}

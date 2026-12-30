@@ -129,6 +129,98 @@ func TestLatestCIPerPlatformAndForkOnly(t *testing.T) {
 	}
 }
 
+func crossDarwinJobs(r ciRun) []ciJob {
+	j := fixtureJobs(r)
+	j[2] = fixtureJob(r, "Compile every release platform", "Cross-compile Darwin test binaries", "Cross-compile and package CI binaries", "Verify CI binary provenance and checksums", "Upload CI binaries", "Verify live CI artifact download")
+	j[5].Conclusion = "cancelled"
+	j[5].Steps = nil
+	return j
+}
+
+func TestCrossBuiltDarwinPolicy(t *testing.T) {
+	r := fixtureRun(30, shaC)
+	r.Conclusion = "failure" // aggregate gate remains failed
+	if _, ok := platformPassed(r, crossDarwinJobs(r), "darwin"); ok {
+		t.Fatal("default accepted untested Mac")
+	}
+	if _, ok := crossBuiltDarwinPassed(r, crossDarwinJobs(r)); !ok {
+		t.Fatal("unallocated Mac runner rejected")
+	}
+	queued := crossDarwinJobs(r)
+	queued[5].Status, queued[5].Conclusion = "queued", ""
+	if _, ok := crossBuiltDarwinPassed(r, queued); !ok {
+		t.Fatal("queued unallocated runner rejected")
+	}
+	tests := map[string]func([]ciJob) []ciJob{
+		"failed native test":         func(j []ciJob) []ciJob { j[5].Conclusion = "failure"; return j },
+		"skipped native test":        func(j []ciJob) []ciJob { j[5].Conclusion = "skipped"; return j },
+		"runner allocated":           func(j []ciJob) []ciJob { j[5].RunnerID = 12; return j },
+		"runner named":               func(j []ciJob) []ciJob { j[5].RunnerName = "mac"; return j },
+		"started and cancelled":      func(j []ciJob) []ciJob { j[5].Steps = fixtureJob(r, "mac", "Set up job").Steps; return j },
+		"running native test":        func(j []ciJob) []ciJob { j[5].Status = "in_progress"; j[5].Conclusion = ""; return j },
+		"wrong native job commit":    func(j []ciJob) []ciJob { j[5].HeadSHA = shaA; return j },
+		"missing native job":         func(j []ciJob) []ciJob { return j[:5] },
+		"duplicate native job":       func(j []ciJob) []ciJob { return append(j, j[5]) },
+		"failed Ubuntu test":         func(j []ciJob) []ciJob { j[3].Conclusion = "failure"; return j },
+		"missing cross test compile": func(j []ciJob) []ciJob { j[2].Steps = j[2].Steps[1:]; return j },
+		"failed live download":       func(j []ciJob) []ciJob { j[2].Steps[len(j[2].Steps)-1].Conclusion = "failure"; return j },
+		"missing live download":      func(j []ciJob) []ciJob { j[2].Steps = j[2].Steps[:len(j[2].Steps)-1]; return j },
+		"failed lint":                func(j []ciJob) []ciJob { j[1].Conclusion = "failure"; return j },
+	}
+	for name, f := range tests {
+		t.Run(name, func(t *testing.T) {
+			if _, ok := crossBuiltDarwinPassed(r, f(crossDarwinJobs(r))); ok {
+				t.Fatal("ineligible cross-build accepted")
+			}
+		})
+	}
+}
+
+func TestCrossBuiltDarwinDiscoveryAndCLI(t *testing.T) {
+	r := fixtureRun(30, shaC)
+	r.Conclusion = "failure"
+	older := fixtureRun(20, shaB)
+	routes := routesFor([]ciRun{r, older}, shaC)
+	addRunRoutes(routes, r, crossDarwinJobs(r), []ciArtifact{fixtureArtifact(r)})
+	addRunRoutes(routes, older, fixtureJobs(older), []ciArtifact{fixtureArtifact(older)})
+	routes["/compare/"+shaB+"..."+shaC+"?per_page=1"] = map[string]any{"status": "ahead"}
+	routes["/commits/"+shaA[:12]] = map[string]any{"sha": shaA}
+	routes["/compare/"+shaA+"..."+shaB+"?per_page=1"] = map[string]any{"status": "ahead"}
+	routes["/compare/"+shaA+"..."+shaC+"?per_page=1"] = map[string]any{"status": "ahead"}
+	g := apiFixture(t, routes)
+	native, err := latestCI(context.Background(), g, "darwin")
+	if err != nil || native.Run.ID != older.ID || native.CrossBuilt {
+		t.Fatalf("default changed: %+v %v", native, err)
+	}
+	cross, err := latestCIWithPolicy(context.Background(), g, "darwin", true)
+	if err != nil || cross.Run.ID != r.ID || !cross.CrossBuilt || !strings.Contains(cross.status(), "NOT native macOS-tested") {
+		t.Fatalf("wrong dev candidate: %+v %v", cross, err)
+	}
+	if err := revalidateCrossBuiltDarwin(context.Background(), g, cross); err != nil {
+		t.Fatal(err)
+	}
+	failed := crossDarwinJobs(r)
+	failed[5].Conclusion = "failure"
+	addRunRoutes(routes, r, failed, []ciArtifact{fixtureArtifact(r)})
+	if err := revalidateCrossBuiltDarwin(context.Background(), g, cross); err == nil {
+		t.Fatal("failed native test installed after download")
+	}
+	addRunRoutes(routes, r, crossDarwinJobs(r), []ciArtifact{fixtureArtifact(r)})
+	oldTransport, oldVersion := http.DefaultTransport, version
+	http.DefaultTransport = g.http.Transport
+	version = ciVersionPrefix + shaA[:12]
+	defer func() { http.DefaultTransport = oldTransport; version = oldVersion }()
+	if err := runUpdateForPlatform([]string{"--allow-cross-built", "--check"}, "darwin", "arm64"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runUpdateForPlatform([]string{"--allow-cross-built", "--stable", "--check"}, "darwin", "arm64"); err == nil {
+		t.Fatal("stable bypass accepted")
+	}
+	if err := runUpdateForPlatform([]string{"--allow-cross-built", "--check"}, "linux", "amd64"); err == nil {
+		t.Fatal("non-Mac opt-in accepted")
+	}
+}
+
 func TestCIGatesFailClosed(t *testing.T) {
 	r := fixtureRun(1, shaA)
 	tests := map[string]func([]ciJob) []ciJob{
@@ -452,14 +544,19 @@ func TestLiveCIArtifactDownload(t *testing.T) {
 	// becomes available in the future.
 	g.token, g.triedToken = token, true
 	c := &ciCandidate{Run: ciRun{HeadSHA: sha}, Artifact: ciArtifact{ID: id, Digest: "sha256:" + strings.ToLower(digest), Expires: time.Now().Add(10 * time.Minute)}}
-	bin, err := downloadCI(ctx, g, c, "linux", "amd64")
+	// Download once through the same production path, then validate the
+	// exact selected archives for Linux and both supported Darwin targets.
+	data, err := downloadCIArtifactBytes(ctx, g, c)
 	if err != nil {
-		t.Fatalf("live artifact download/verification failed: %v", err)
+		t.Fatalf("live artifact download failed: %v", err)
 	}
-	if len(bin) == 0 {
-		t.Fatal("verified executable is empty")
+	for _, platform := range [][2]string{{"linux", "amd64"}, {"darwin", "amd64"}, {"darwin", "arm64"}} {
+		bin, err := extractCIArtifact(data, c, platform[0], platform[1])
+		if err != nil || len(bin) == 0 {
+			t.Fatalf("live artifact verification failed for %s/%s: %v", platform[0], platform[1], err)
+		}
+		t.Logf("Verified exact %s/%s CI executable (%d bytes)", platform[0], platform[1], len(bin))
 	}
-	t.Logf("Verified exact Linux amd64 CI executable (%d bytes)", len(bin))
 }
 
 func TestArtifactMissingAuthMessage(t *testing.T) {

@@ -17,6 +17,24 @@ during the successful cross-build job. PR and feature-branch artifacts are not
 update candidates. CI artifacts are retained for 14 days; an expired last build
 requires a new CI run.
 
+## macOS development cross-build (explicit opt-in)
+
+If GitHub cannot allocate its native macOS runner, check eligibility with
+`paseo-tui update --allow-cross-built --check`, then omit `--check` to
+install. This macOS-only development policy requires all shared checks,
+successful native Linux tests, successful compilation of both Darwin test
+executables on Ubuntu (without running them), and real authenticated artifact
+download/verification. The macOS job must be uniquely identified, unallocated,
+and either waiting in the queue or cancelled before any steps ran. A failed,
+started, missing, or ambiguous macOS job never qualifies. The installer
+rechecks the job policy immediately before replacement, after verifying the
+download; it stops if native CI eligibility changed during the download.
+
+This is not a native-tested build. The option applies only to the explicit
+command, never to background notices, default updates or signed stable
+releases. The default updater and stable release gate still require native
+macOS tests.
+
 GitHub's artifact ZIP endpoint requires authentication, even for a public
 repository. Public metadata checks need no credentials. On the first actual
 download, if GitHub rejects anonymous access, authenticate once using:

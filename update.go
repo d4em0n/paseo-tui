@@ -173,11 +173,15 @@ func checkForUpdateCmd() tea.Cmd {
 // ---------- paseo-tui update ----------
 
 func runUpdate(args []string) error {
+	return runUpdateForPlatform(args, runtime.GOOS, runtime.GOARCH)
+}
+func runUpdateForPlatform(args []string, goos, goarch string) error {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	checkOnly := fs.Bool("check", false, "only report the available build")
 	stable := fs.Bool("stable", false, "use a signed stable release of the fork instead of main CI")
+	allowCrossBuilt := fs.Bool("allow-cross-built", false, "macOS development only: permit verified Ubuntu cross-build when the native Mac runner was never allocated")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: paseo-tui update [--check] [--stable]\n\nInstall the latest platform-verified main CI build of d4em0n/paseo-tui. Use --stable for a signed fork release.")
+		fmt.Fprintln(fs.Output(), "Usage: paseo-tui update [--check] [--stable | --allow-cross-built]\n\nInstall the latest platform-verified main CI build of d4em0n/paseo-tui. Use --stable for a signed fork release.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -189,16 +193,22 @@ func runUpdate(args []string) error {
 	if fs.NArg() != 0 {
 		return errors.New("unexpected arguments; use paseo-tui update --help")
 	}
+	if *stable && *allowCrossBuilt {
+		return errors.New("--allow-cross-built cannot be combined with --stable")
+	}
+	if *allowCrossBuilt && goos != "darwin" {
+		return errors.New("--allow-cross-built is only for macOS development updates")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	if *stable {
 		return runStableUpdate(ctx, *checkOnly)
 	}
-	if _, _, err := platformArchive(runtime.GOOS, runtime.GOARCH); err != nil {
+	if _, _, err := platformArchive(goos, goarch); err != nil {
 		return err
 	}
 	g := newCIGitHub(true)
-	candidate, err := latestCI(ctx, g, runtime.GOOS)
+	candidate, err := latestCIWithPolicy(ctx, g, goos, *allowCrossBuilt)
 	if err != nil {
 		return err
 	}
@@ -222,16 +232,26 @@ func runUpdate(args []string) error {
 		fmt.Println("A newer main commit is not yet eligible; this is the latest verified build.")
 	}
 	if *checkOnly {
-		fmt.Println("Install it with: paseo-tui update")
+		if candidate.CrossBuilt {
+			fmt.Println("Install it with: paseo-tui update --allow-cross-built")
+		} else {
+			fmt.Println("Install it with: paseo-tui update")
+		}
 		return nil
 	}
 	exe, err := updateExecutablePath()
 	if err != nil {
 		return err
 	}
+	if candidate.CrossBuilt {
+		fmt.Println("Warning: this development build has not been native-tested on macOS.")
+	}
 	fmt.Println("Downloading and verifying the CI artifact…")
-	bin, err := downloadCI(ctx, g, candidate, runtime.GOOS, runtime.GOARCH)
+	bin, err := downloadCI(ctx, g, candidate, goos, goarch)
 	if err != nil {
+		return err
+	}
+	if err := revalidateCrossBuiltDarwin(ctx, g, candidate); err != nil {
 		return err
 	}
 	if err := installVerifiedExecutable(exe, bin, candidate.version()); err != nil {

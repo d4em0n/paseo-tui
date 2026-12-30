@@ -84,9 +84,19 @@ pull-request artifacts. The upstream package-manager distributions are not this 
 ```sh
 paseo-tui update                  # newest eligible main-branch commit build
 paseo-tui update --check          # check without installing
+paseo-tui update --allow-cross-built # macOS only: opt into verified Ubuntu-built development binary
 paseo-tui update --stable         # latest signed release from this fork, once available
 paseo-tui update --stable --check # check the stable channel
 ```
+
+On macOS, the default updater still requires successful native macOS tests.
+If GitHub cannot allocate a macOS runner, explicitly opt into the development
+cross-build with `paseo-tui update --allow-cross-built --check` (then omit
+`--check` to install). It requires Ubuntu native tests, both Darwin test
+binaries compiled on Ubuntu (not executed), all shared CI/security gates,
+and a verified artifact; a failed or already-started macOS test cannot be
+bypassed. The updater labels these builds as **not native macOS-tested**.
+This option never applies to stable releases or automatic update notices.
 
 The commit channel selects only verified main push CI builds from `d4em0n/paseo-tui`, never
 upstream packages or pull-request builds. GitHub Actions artifact downloads may require

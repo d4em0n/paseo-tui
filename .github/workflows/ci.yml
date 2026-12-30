@@ -168,6 +168,16 @@ jobs:
 
       # Development-only artifact; no tag, publishing or signing secrets. The
       # upstream release workflow still builds/signs its own versioned releases.
+      # Compile (but do not execute) Darwin test binaries on Ubuntu for
+      # the explicit macOS development cross-build channel. Native test
+      # jobs and the release CI gate below remain mandatory by default.
+      - name: Cross-compile Darwin test binaries
+        run: |
+          for arch in amd64 arm64; do
+            mkdir -p "$RUNNER_TEMP/darwin-$arch-tests"
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go test -c -o "$RUNNER_TEMP/darwin-$arch-tests/" ./...
+          done
+
       - name: Cross-compile and package CI binaries
         run: make ci-artifacts VERSION="dev-d4em0n-${GITHUB_SHA:0:12}"
 
@@ -185,7 +195,7 @@ jobs:
 
       # Exercise the real authenticated REST download from the updater, not
       # only mocked responses. No install: verify the uploaded artifact digest,
-      # inner manifest and clean exact-commit Linux executable. The token is
+      # inner manifest and clean exact-commit Linux and Darwin executables. The token is
       # read-only and exists in this step alone; PRs never run this smoke test.
       - name: Verify live CI artifact download
         if: github.repository == 'd4em0n/paseo-tui' && github.event_name == 'push' && github.ref == 'refs/heads/main'
