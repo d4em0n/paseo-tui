@@ -377,9 +377,9 @@ func tspTeaKey(k tern.Key) (tea.KeyMsg, bool) {
 		t = tea.KeyHome
 	case "end":
 		t = tea.KeyEnd
-	case "pageup", "pgup":
+	case "page_up", "pageup", "pgup":
 		t = tea.KeyPgUp
-	case "pagedown", "pgdown":
+	case "page_down", "pagedown", "pgdown":
 		t = tea.KeyPgDown
 	default:
 		s := k.Text

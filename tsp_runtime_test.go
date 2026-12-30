@@ -72,6 +72,8 @@ func TestTSPNativeKeyMapping(t *testing.T) {
 		{tern.Key{Name: "tab", Shift: true}, "shift+tab"},
 		{tern.Key{Name: "enter", Shift: true}, "alt+enter"},
 		{tern.Key{Name: "pageup"}, "pgup"},
+		{tern.Key{Name: "page_up"}, "pgup"},
+		{tern.Key{Name: "page_down"}, "pgdown"},
 		{tern.Key{Name: "q", Text: "Q", Shift: true}, "Q"},
 		{tern.Key{Name: "space", Text: " "}, " "},
 	} {
