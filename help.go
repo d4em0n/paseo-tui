@@ -37,7 +37,8 @@ var helpSections = []helpSection{
 	}},
 	{"Write", [][2]string{
 		{"i", "write to the agent (alt+enter adds a line)"},
-		{"enter", "same, or review what the agent waits on; sends"},
+		{"enter", "same, or review what the agent waits on; steers/sends"},
+		{"ctrl+g", "queue a message without interrupting the turn"},
 		{"/", "commands and skills of the agent"},
 		{"/clear · /exit", "fresh agent with the same setup · archive it"},
 		{"↑ / ↓", "previous / next prompt (in the message box)"},

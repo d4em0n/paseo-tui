@@ -59,6 +59,12 @@ type actionDoneMsg struct {
 	err     error
 	agentID string // set when an action produced an agent to select
 }
+type sendDoneMsg struct {
+	agentID, text string
+	images        []string
+	queued        bool
+	err           error
+}
 type providersMsg struct {
 	provs []Provider
 	err   error
@@ -311,6 +317,34 @@ func (m *Model) call(what, op string, fields map[string]any) tea.Cmd {
 	return func() tea.Msg {
 		_, err := br.Call(op, fields, 60*time.Second)
 		return actionDoneMsg{what: what, err: err}
+	}
+}
+
+// Send once, with the chosen behavior. Never retry a transport failure: the
+// server might have admitted the message before its response was lost.
+func (m *Model) sendMessage(agentID, text string, images []string, queue bool) tea.Cmd {
+	br := m.br
+	fields := map[string]any{"agentId": agentID, "text": text, "images": images}
+	if queue {
+		fields["behavior"] = "queue"
+	}
+	return func() tea.Msg {
+		result := sendDoneMsg{agentID: agentID, text: text, images: images}
+		if br == nil {
+			result.err = fmt.Errorf("Not sent: not connected")
+			return result
+		}
+		raw, err := br.Call("send", fields, 60*time.Second)
+		result.err = err
+		if err == nil {
+			var receipt struct {
+				DeliveryStatus string `json:"deliveryStatus"`
+			}
+			if json.Unmarshal(raw, &receipt) == nil {
+				result.queued = receipt.DeliveryStatus == "queued"
+			}
+		}
+		return result
 	}
 }
 
@@ -1140,6 +1174,24 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyOlderHistory(msg)
 		return m, nil
 
+	case sendDoneMsg:
+		if msg.err != nil {
+			// Restore only a definite, pre-dispatch refusal, and never overwrite a
+			// different chat or a draft the user has already started typing.
+			if strings.HasPrefix(msg.err.Error(), "Not sent:") && m.selectedID == msg.agentID && m.input.Value() == "" && len(m.attachments) == 0 {
+				m.input.SetValue(msg.text)
+				m.attachments = msg.images
+				m.fitInput()
+				m.layout()
+			}
+			m.setStatus(msg.err.Error(), true)
+		} else if msg.queued {
+			m.setStatus("Queued for the next turn", false)
+		} else {
+			m.setStatus("Sent", false)
+		}
+		return m, nil
+
 	case actionDoneMsg:
 		if msg.err != nil {
 			m.setStatus(msg.what+" failed: "+msg.err.Error(), true)
@@ -1587,8 +1639,12 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 		}
-		if k.String() == "enter" && len(m.attachments) == 0 {
+		if (k.String() == "enter" || k.String() == "ctrl+g") && len(m.attachments) == 0 {
 			if c := clientCommand(m.input.Value()); c != nil { // /clear, /exit: never sent to the agent
+				if k.String() == "ctrl+g" {
+					m.setStatus("This TUI command cannot be queued; press Enter to run it", true)
+					return m, nil
+				}
 				return m, m.runClientCommand(*c)
 			}
 		}
@@ -1644,24 +1700,25 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.input.Blur()
 			m.hist.reset()
 			return m, nil
-		case "enter":
+		case "enter", "ctrl+g":
 			text := strings.TrimSpace(m.input.Value())
 			a := m.current()
 			if (text == "" && len(m.attachments) == 0) || a == nil {
 				return m, nil
 			}
-			fields := map[string]any{"agentId": a.ID, "text": text}
-			if len(m.attachments) > 0 {
-				fields["images"] = m.attachments
-				m.attachments = nil
-				m.layout()
+			if m.br == nil || !m.connected {
+				m.setStatus("Not sent: not connected", true)
+				return m, nil
 			}
+			images := append([]string(nil), m.attachments...)
+			m.attachments = nil
 			m.hist.add(text)
 			m.input.Reset()
 			m.fitInput()
+			m.layout()
 			m.follow = true
 			m.setStatus("Sending…", false)
-			return m, m.call("Sent", "send", fields)
+			return m, m.sendMessage(a.ID, text, images, k.String() == "ctrl+g")
 		case "pgup", "pgdown", "ctrl+u", "ctrl+d":
 			return m.scroll(k.String())
 		case "ctrl+p":
@@ -2508,7 +2565,7 @@ func (m Model) footerNotice() string {
 func (m Model) viewFooter() string {
 	keys := "p find · n new · f fork · [ ] tabs · m model · d details · enter message · ? help"
 	if m.focus == focusInput {
-		keys = "enter send · alt+enter newline · ↑↓ history · ctrl+v image · esc done"
+		keys = "enter steer/send · ctrl+g queue · alt+enter newline · ↑↓ history · esc done"
 	}
 	left := m.footerNotice()
 	if left == "" {

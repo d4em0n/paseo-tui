@@ -7,8 +7,10 @@
 #   (unset)                    fetch Paseo $PASEO_REF into .paseo-src and build it once
 set -eu
 
-PASEO_REF=${PASEO_REF:-v0.17.3}
+PASEO_REF=${PASEO_REF:-v0.22.4}
 PASEO_COMMIT=${PASEO_COMMIT:-}
+# The current Paseo server typecheck exceeds Node's default heap on CI.
+export NODE_OPTIONS=${NODE_OPTIONS:---max-old-space-size=6144}
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
@@ -40,7 +42,7 @@ PASEO_SRC=$(CDPATH='' cd -- "$PASEO_SRC" && pwd)
 
 echo "==> bundling the bridge against $PASEO_SRC"
 NODE_PATH="$PASEO_SRC/node_modules" "$PASEO_SRC/node_modules/.bin/esbuild" bridge/bridge.ts \
-  --bundle --platform=node --format=esm --target=node20 \
+  --bundle --platform=node --format=esm --target=node22 \
   --alias:paseo-cli="$PASEO_SRC/packages/cli/src" \
   --banner:js="import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" \
   --log-level=warning \

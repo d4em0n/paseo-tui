@@ -32,7 +32,7 @@ It works with your local Paseo daemon or any remote one, over SSH or the network
 - **Start work fast.** `N` opens **New workspace**: pick the project, the project directory or a fresh
   **git worktree**, the branch to start from, the provider, model and thinking level, then type the task.
   The daemon names the workspace and branch after your prompt.
-- **Steer agents.** Send follow-ups, paste images, stop a run, and switch model, thinking or mode
+- **Steer agents.** Enter steers known providers (like the native Paseo composer); unknown providers, attachments, slash commands or pending permissions queue. Ctrl+G queues explicitly. Paseo’s human steer can still replace a turn if its provider refuses steering; use Ctrl+G when interruption must never happen. Queue requires Paseo v0.18.2+. Paste images, stop a run, and switch model, thinking or mode
   mid-session (`m`). **Fork** an agent (`f`) into a new tab or workspace that starts from its chat history,
   and **rename** agents (`r`).
 - **Answer in place.** Tool permissions open for review, and questions (such as Claude's
@@ -139,7 +139,7 @@ you to use it instead. To turn the check off, pass `--no-update-check` or set
 
 ### From source
 
-Requires Go (see `go.mod`), Node.js 22+ and git.
+Requires Go (see `go.mod`), Node.js 22.16+ and git.
 
 ```sh
 git clone https://github.com/emielvangoor/paseo-tui.git && cd paseo-tui
@@ -216,7 +216,7 @@ message box: `esc` leaves it, `i` or `enter` goes back in.
 
 | Key | Action |
 |---|---|
-| `i` · `enter` | Write to the focused agent (`enter` sends, `alt+enter` adds a newline, `esc` leaves). When the agent waits on you, `enter` opens that instead |
+| `i` · `enter` | Write to the focused agent (`enter` steers/sends, `ctrl+g` explicitly queues, `alt+enter` adds a newline, `esc` leaves). When the agent waits on you, `enter` opens that instead |
 | `/` | The agent's commands and skills, as in the desktop: `/` at the start of a message lists both, `/` later in a message lists skills. Type to filter, `↑` / `↓` choose, `tab` or `enter` inserts, `esc` closes |
 | `/clear` · `/new` · `/exit` · `/q` | Handled by paseo-tui, as in the desktop: `/exit` archives the agent; `/clear` archives it and opens a fresh one with the same setup |
 | `↑` / `↓` (in the composer) | Previous / next prompt from history |
@@ -302,7 +302,7 @@ run `paseo daemon start` or press `S`.
 <details>
 <summary><b>"no JavaScript runtime found"</b></summary>
 
-Install Node.js 20+ or the Paseo desktop app; paseo-tui uses either automatically. You can also point it at
+Install Node.js 22.16+ or the Paseo desktop app; paseo-tui uses either automatically. You can also point it at
 a runtime with `--node /path/to/node`.
 </details>
 

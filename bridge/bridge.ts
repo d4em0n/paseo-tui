@@ -20,6 +20,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { connectToDaemon } from "paseo-cli/utils/client.js";
 import { selectDaemonTarget, describeDaemonTarget } from "paseo-cli/utils/daemon-target.js";
 import { TimelineWatcher, type Cursor } from "./timeline-watch.ts";
+import { chooseSendBehavior, assertSendSupported } from "./send-policy.ts";
 import { runRunCommand } from "paseo-cli/commands/agent/run.js";
 import { runStart } from "paseo-cli/commands/daemon/start.js";
 
@@ -304,11 +305,29 @@ async function handle(req: Json): Promise<unknown> {
   switch (req.op) {
     case "older":
       return watcher.older(agentId, Number(req.watchGen), req.start as Cursor);
-    case "send":
-      return need().sendAgentMessage(agentId, req.text as string, {
-        images: await readImages(req.images),
-        ...(req.behavior ? { activeTurnBehavior: req.behavior as never } : {}),
+    case "send": {
+      // Check current provider/permissions before dispatch, not a possibly stale
+      // sidebar snapshot. Report only pre-dispatch failures as safe to restore.
+      let c: Client;
+      let images: Awaited<ReturnType<typeof readImages>>;
+      let behavior: ReturnType<typeof chooseSendBehavior>;
+      try {
+        c = need();
+        const current = await c.fetchAgent(agentId);
+        if (!current?.agent) throw new Error("Agent is no longer available");
+        behavior = chooseSendBehavior(current.agent, req.text as string, req.behavior, Array.isArray(req.images) && req.images.length > 0);
+        assertSendSupported(behavior, c.getLastServerInfoMessage()?.features);
+        images = await readImages(req.images);
+      } catch (error) {
+        const message = errMessage(error);
+        throw new Error(message.startsWith("Not sent:") ? message : "Not sent: " + message);
+      }
+      const receipt = await c.sendAgentMessage(agentId, req.text as string, {
+        images,
+        activeTurnBehavior: behavior,
       });
+      return { ...receipt, requestedBehavior: behavior };
+    }
     case "subagents":
       return need().listProviderSubagents(agentId);
     case "subagentTimeline":

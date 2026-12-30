@@ -51,10 +51,10 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: make bridge
 
-      - name: Timeline watcher regression tests
-        run: node --experimental-strip-types --test bridge/timeline-watch.test.ts
+      - name: Timeline and send-policy regression tests
+        run: node --experimental-strip-types --test bridge/timeline-watch.test.ts bridge/send-policy.test.ts
 
-      - name: Real daemon bridge integration (large history and reconnect)
+      - name: Real daemon bridge integration (history, reconnect and steering)
         if: steps.cache.outputs.cache-hit != 'true'
         run: node --test bridge/real-bridge.test.mjs
 

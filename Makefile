@@ -1,9 +1,9 @@
 # paseo-tui: run `make help` for the targets.
 
 BINARY    := paseo-tui
-PASEO_REF ?= v0.17.3
+PASEO_REF ?= v0.22.4
 # The commit PASEO_REF must resolve to; a moved tag fails the build. Update both together.
-PASEO_COMMIT ?= dd7c0499a8c311fae7b3244722a64d73cc178e4a
+PASEO_COMMIT ?= c0accf5796c054f3c5a7efb20db2e85ea9af049e
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS   := -s -w -X main.version=$(VERSION)
 GO        ?= go
@@ -24,7 +24,7 @@ help: ## Show this help
 
 bridge: bridge/dist/paseo-bridge.mjs ## Bundle the Node bridge (fetches Paseo $(PASEO_REF) once)
 
-bridge/dist/paseo-bridge.mjs: bridge/bridge.ts bridge/timeline-watch.ts scripts/build-bridge.sh
+bridge/dist/paseo-bridge.mjs: bridge/bridge.ts bridge/timeline-watch.ts bridge/send-policy.ts scripts/build-bridge.sh
 	./scripts/build-bridge.sh
 
 build: bridge ## Build ./paseo-tui for this machine

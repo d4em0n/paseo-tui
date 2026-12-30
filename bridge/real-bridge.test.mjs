@@ -35,12 +35,12 @@ test("real daemon + bundled bridge: 70 MB history, paging, freshness, live and r
     const text = "x".repeat(64*1024);
     const tool = (status) => ({ type:"tool_call", callId:"long-running", name:"synthetic", status, detail:{type:"plain_text",text:"test"} });
     const items = [tool("running"), ...Array.from({length:n}, (_,i) => ({type:"user_message",text:`row ${i} ${text}`,messageId:`msg-${i}`})), tool("completed")];
-    manager.timelineStore.initialize(a.id, { items, epoch:"huge-chat-epoch" });
-    manager.timelineStore.initialize(b.id, { items:[{type:"user_message",text:"small",messageId:"b1"}], epoch:"small-chat-epoch" });
+    await manager.timeline.append({agentId:a.id},items.map(item=>({item})));
+    await manager.timeline.append({agentId:b.id},[{item:{type:"user_message",text:"small",messageId:"b1"}}]);
     const requests = [];
     const fetch = manager.fetchTimeline.bind(manager);
-    manager.fetchTimeline = (agentId, options) => {
-      const page = fetch(agentId,options);
+    manager.fetchTimeline = async (agentId, options) => {
+      const page = await fetch(agentId,options);
       requests.push({agentId,options, count:page.rows.length});
       return page;
     };
@@ -117,6 +117,34 @@ test("real daemon + bundled bridge: 70 MB history, paging, freshness, live and r
     await next(m=>m.type==="timeline_ready"&&m.watchGen===3,mark);
     assert.equal(connections,2,"one reconnect, no parallel socket");
     assert(!requests.some(r=>r.options?.limit===0 || r.count>24),"all requests bounded");
+    // The real mock provider holds an actual running tool in one turn. A
+    // normal TUI send must steer that turn, not cancel/restart it; Ctrl+G's
+    // explicit queue must wait. No sourceAgentId/impersonation is used.
+    const steering = await client.createAgent({provider:"mock",cwd:home,title:"Steering regression",model:"ten-second-stream"});
+    mark=messages.length;
+    await send("watch",{agentId:steering.id,watchGen:4});
+    await next(m=>m.type==="timeline_ready"&&m.watchGen===4,mark);
+    mark=messages.length;
+    const initial=await send("send",{agentId:steering.id,text:"hold a running shell tool call for 7000ms"});
+    assert.equal(initial.requestedBehavior,"steer");
+    const running=await next(m=>m.type==="event"&&m.watchGen===4&&m.event?.item?.type==="tool_call"&&m.event.item.status==="running",mark);
+    const turn=(await client.fetchAgent(steering.id)).agent.activeTurn?.turnId;
+    assert.ok(turn,"original turn running");
+    const follow=await send("send",{agentId:steering.id,text:"stay in this turn"});
+    assert.equal(follow.requestedBehavior,"steer");
+    assert.equal((await client.fetchAgent(steering.id)).agent.activeTurn?.turnId,turn,"steer preserves active turn");
+    const injected=await next(m=>m.type==="event"&&m.watchGen===4&&m.event?.item?.type==="user_message"&&m.event.item.text==="stay in this turn",mark);
+    const queued=await send("send",{agentId:steering.id,text:"run only after this turn",behavior:"queue"});
+    assert.equal(queued.requestedBehavior,"queue");
+    assert.equal(queued.deliveryStatus,"queued");
+    assert.equal((await client.fetchAgent(steering.id)).agent.activeTurn?.turnId,turn,"queue preserves active turn");
+    const completed=await next(m=>m.type==="event"&&m.watchGen===4&&m.event?.item?.callId===running.event.item.callId&&m.event.item.status==="completed",mark);
+    assert.ok(completed);
+    assert(messages.indexOf(injected)<messages.indexOf(completed),"steer arrived before the original tool finished");
+    const delivered=await next(m=>m.type==="event"&&m.watchGen===4&&m.event?.item?.type==="user_message"&&m.event.item.text==="run only after this turn",mark);
+    assert(messages.indexOf(delivered)>messages.indexOf(completed),"queued prompt dispatched only after tool completion");
+    assert(!messages.slice(mark).some(m=>m.watchGen===4&&m.event?.type==="turn_canceled"),"normal send never canceled the mock foreground tool");
+    console.log("Verified mid-tool native steering, original turn and tool completion, explicit queue receipt.");
     console.log(`Verified ${n} × 64 KiB user rows, interleaved tool, ${requests.length} bounded requests, one reconnect.`);
   } finally {
     if(child){child.stdin.end(); child.kill("SIGTERM");}
