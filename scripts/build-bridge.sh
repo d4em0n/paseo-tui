@@ -10,7 +10,7 @@ set -eu
 PASEO_REF=${PASEO_REF:-v0.22.4}
 PASEO_COMMIT=${PASEO_COMMIT:-}
 # The current Paseo server typecheck exceeds Node's default heap on CI.
-export NODE_OPTIONS=${NODE_OPTIONS:---max-old-space-size=6144}
+export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=6144}"
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
