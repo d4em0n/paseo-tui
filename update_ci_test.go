@@ -99,8 +99,8 @@ func addRunRoutes(routes map[string]any, r ciRun, jobs []ciJob, artifacts []ciAr
 
 func TestLatestCIPerPlatformAndForkOnly(t *testing.T) {
 	newer := fixtureRun(30, shaC)
-	newer.Status = "completed"
-	newer.Conclusion = "failure"
+	newer.Status = "queued" // aggregate re-enters queued while the Mac runner waits
+	newer.Conclusion = ""
 	older := fixtureRun(20, shaB)
 	pr := fixtureRun(50, shaA)
 	pr.Event = "pull_request"

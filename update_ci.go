@@ -61,10 +61,13 @@ type ciRun struct {
 	HeadRepository repoIdentity `json:"head_repository"`
 }
 
+// GitHub marks an otherwise platform-ready run queued again if an unrelated
+// runner is still waiting. Per-platform completed jobs and artifact provenance
+// are the actual readiness gate; a queued run alone can never qualify.
 func (r ciRun) trusted() bool {
 	return r.ID > 0 && r.Number > 0 && r.Attempt > 0 && fullSHA.MatchString(r.HeadSHA) &&
 		r.HeadBranch == "main" && r.Event == "push" && r.Path == ciWorkflow &&
-		(r.Status == "in_progress" || r.Status == "completed") &&
+		(r.Status == "queued" || r.Status == "in_progress" || r.Status == "completed") &&
 		isFork(r.Repository) && isFork(r.HeadRepository)
 }
 
