@@ -87,3 +87,45 @@ func TestTSPRejectsActionFromEarlierVisit(t *testing.T) {
 		t.Fatal("earlier generation mutation reached current chat")
 	}
 }
+
+// Presentation changes must not turn native protocol links into auto-reads,
+// lose the composer generation, or change the agent selected by the model.
+func TestTSPPolishedSemanticPromptAndThought(t *testing.T) {
+	caps := tspTestCaps()
+	caps.Kinds = append(caps.Kinds, "card", "section")
+	prompt := tspEntry(caps, &Entry{Kind: "user", Text: "Please review the diff"}, "prompt", linkContext{}, false).Node()
+	if prompt.Kind != "message" || prompt.Props["tone"] != "neutral" || prompt.Props["chatPart"] != "prompt" {
+		t.Fatalf("native user prompt lost semantic styling: %#v", prompt.Props)
+	}
+	thought := tspEntry(caps, &Entry{Kind: "reasoning", Text: "Consider two options"}, "thought", linkContext{}, false)
+	sections := tspFind(thought, "section")
+	if len(sections) != 1 || sections[0].Props["chatPart"] != "thought" || sections[0].Props["collapsible"] != true {
+		t.Fatalf("native thought disclosure missing: %#v", sections)
+	}
+}
+func TestTSPPolishedComposerNarrowNavigation(t *testing.T) {
+	m := NewModel(BridgeConfig{HostLabel: "fixture"})
+	m.width = 60
+	m.watchGen = 17
+	m.input.SetValue("a draft")
+	v := tspView(m, tspTestCaps())
+	if tspComposerID(m) != "dock.rail.body.compose.composer-17" {
+		t.Fatalf("unexpected composer id %q", tspComposerID(m))
+	}
+	ed := tspFind(v.Dock, "editor")
+	if len(ed) != 1 || ed[0].Props["text"] != "a draft" || ed[0].Props["key"] != tspComposerKey(m) {
+		t.Fatalf("draft missing from native composer: %#v", ed)
+	}
+	workspace, sidebar := false, false
+	for _, n := range tspFind(v.Main, "button") {
+		if n.Props["key"] == "sidebar" {
+			workspace = true
+		}
+		if n.Props["key"] == "toggle" {
+			sidebar = true
+		}
+	}
+	if !workspace || sidebar {
+		t.Fatal("narrow pane requires compact workspace switcher without redundant sidebar toggle")
+	}
+}

@@ -22,7 +22,27 @@ const tspMaxDraftBytes = 1 << 20
 const tspLayoutCSS = `
 [data-role='paseo.layout'] { height:100%; min-height:0; max-height:100%; overflow:hidden; flex:1 1 0; }
 [data-role='paseo.conversation'],[data-role='paseo.sidebar'] { height:100%; min-height:0; max-height:100%; overflow:hidden; }
-[data-role='paseo.scroll'] { flex:1 1 0; min-height:0; overflow:hidden; }
+[data-role='paseo.scroll'],[data-role='paseo.transcript'] { flex:1 1 0; min-height:0; overflow:hidden; }
+[data-role='paseo.sidebar'] { padding-right:8px; border-right:1px solid var(--well-line); }
+[data-role='paseo.project'],[data-role='paseo.workspace'] { justify-content:flex-start !important; text-align:left !important; min-width:0; }
+[data-role='paseo.project'] .sf-btn-label,[data-role='paseo.workspace'] .sf-btn-label { flex:1; text-align:left !important; }
+[data-role='paseo.project'] { color:var(--t2); font-weight:500; margin-top:6px; }
+[data-role='paseo.workspace'] { margin-left:10px; color:var(--t3); }
+[data-role='paseo.sidebar-title'] { font-size:0.92em; color:var(--t3); }
+[data-role='paseo.header'],[data-role='paseo.tabs'],[data-role='paseo.transcript'] > .sf-scroll-view { max-width:880px; width:100%; margin-left:auto; margin-right:auto; }
+[data-role='paseo.header'] { padding:2px 4px 8px; border-bottom:1px solid var(--well-line); }
+[data-role='paseo.heading'] { font-weight:600; min-width:0; }
+[data-role='paseo.transcript'] > .sf-scroll-view { padding:10px 4px 12px; gap:10px; }
+[data-role='paseo.prompt'] .sf-msg-body { background-color:var(--l1) !important; border-radius:18px !important; color:var(--t1); }
+[data-role='paseo.work'] { color:var(--t3); }
+[data-role='paseo.thought'] { color:var(--t3); font-style:italic; }
+[data-role='paseo.reply'] .mfig { max-width:640px; align-self:center; margin-left:auto !important; margin-right:auto !important; }
+[data-role='paseo.dock-body'] { min-width:0; }
+[data-role='paseo.composer'] { width:100%; max-width:736px; margin-left:auto; margin-right:auto; padding:8px; background-color:var(--l1) !important; border:1px solid var(--well-line) !important; border-radius:18px !important; }
+[data-role='paseo.editor'],[data-role='paseo.composer-bar'],[data-role='paseo.attachments'],[data-role='paseo.dock-status'] { width:100%; min-width:0; }
+[data-role='paseo.editor'] { background-color:transparent !important; border-color:transparent !important; }
+[data-role='paseo.composer-bar'] { padding:2px 4px; }
+[data-role='paseo.meta'] { font-size:0.92em; }
 `
 
 // The bridge, commands and draft/send policy belong to Model. Native mode
@@ -400,7 +420,7 @@ func tspTeaKey(k tern.Key) (tea.KeyMsg, bool) {
 // watchGen changes on every transcript switch/reconnect, not just when an
 // agent ID changes; delayed A->B->A events must not edit or send a new draft.
 func tspComposerKey(m Model) string { return fmt.Sprintf("composer-%d", m.watchGen) }
-func tspComposerID(m Model) string  { return "dock." + tspComposerKey(m) }
+func tspComposerID(m Model) string  { return "dock.rail.body.compose." + tspComposerKey(m) }
 func tspCanEdit(m Model) bool       { return m.current() != nil && m.selSub == nil && m.overlay == ovNone }
 
 func tspUTF16Len(s string) int {
