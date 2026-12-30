@@ -60,7 +60,7 @@ ci-artifacts: bridge ## Cross-compile testable development archives and checksum
 		name=$(BINARY)_$${os}_$${arch}; stage=$(DIST)/ci-stage/$$name; \
 		mkdir -p "$$stage"; \
 		echo "  $$os/$$arch"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o "$$stage/$(BINARY)$$ext" . ; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -buildvcs=true -ldflags "$(LDFLAGS)" -o "$$stage/$(BINARY)$$ext" . ; \
 		cp README.md LICENSE NOTICE "$$stage/"; \
 		if [ "$$os" = windows ]; then (cd "$(DIST)/ci-stage" && zip -qr "../ci/$$name.zip" "$$name"); \
 		else tar -C "$(DIST)/ci-stage" -czf "$(DIST)/ci/$$name.tar.gz" "$$name"; fi; \

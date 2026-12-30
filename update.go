@@ -1,15 +1,12 @@
 package main
 
-// Update notices and self-update.
-//
-// The app checks GitHub for a newer release at most once a day, in the background, and shows it in the
-// footer. `paseo-tui update` installs it. A download is installed only when checksums.txt carries a valid
-// Ed25519 signature from the release key (keys/release.pub.pem, embedded below) and the archive's SHA-256
-// matches. The private key is only available to the release workflow.
+// Fork-only update notices and self-update. CI builds are selected from the
+// authenticated main workflow and verified against the artifact digest and
+// checksum manifest. Stable releases additionally require the embedded,
+// fork-specific Ed25519 signing key. The upstream key is never trusted here.
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -37,22 +34,27 @@ import (
 )
 
 const (
-	repoSlug       = "emielvangoor/paseo-tui"
+	repoSlug       = "d4em0n/paseo-tui"
 	checkInterval  = 24 * time.Hour
 	noCheckEnv     = "PASEO_TUI_NO_UPDATE_CHECK"
 	maxArchiveSize = 256 << 20
 )
 
 //go:embed keys/release.pub.pem
-var releasePublicKeyPEM []byte
+var releasePublicKeyPEM []byte // upstream key retained only for original signature tests
+
+//go:embed keys/fork-release.pub.pem
+var forkReleasePublicKeyPEM []byte
 
 // updateCheck is turned off by --no-update-check or PASEO_TUI_NO_UPDATE_CHECK.
 var updateCheck = true
 
 type ghRelease struct {
-	TagName string `json:"tag_name"`
-	HTMLURL string `json:"html_url"`
-	Assets  []struct {
+	TagName    string `json:"tag_name"`
+	Draft      bool   `json:"draft"`
+	Prerelease bool   `json:"prerelease"`
+	HTMLURL    string `json:"html_url"`
+	Assets     []struct {
 		Name string `json:"name"`
 		URL  string `json:"browser_download_url"`
 	} `json:"assets"`
@@ -77,7 +79,7 @@ func newer(latest, current string) bool {
 	return semver.IsValid(latest) && semver.IsValid(current) && semver.Compare(latest, current) > 0
 }
 
-var httpClient = &http.Client{Timeout: 60 * time.Second}
+var httpClient = newGitHubHTTPClient()
 
 func httpGet(ctx context.Context, url string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -90,20 +92,13 @@ func httpGet(ctx context.Context, url string, limit int64) ([]byte, error) {
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("GitHub request failed (network or redirect error)")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+		return nil, githubStatusError{resp.StatusCode}
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("GET %s: response larger than %d bytes", url, limit)
-	}
-	return data, nil
+	return readLimited(resp.Body, limit)
 }
 
 func fetchLatestRelease(ctx context.Context) (*ghRelease, error) {
@@ -115,7 +110,7 @@ func fetchLatestRelease(ctx context.Context) (*ghRelease, error) {
 	if err := json.Unmarshal(data, &rel); err != nil {
 		return nil, fmt.Errorf("reading the latest release: %w", err)
 	}
-	if !semver.IsValid(rel.TagName) {
+	if rel.Draft || rel.Prerelease || !semver.IsValid(rel.TagName) || semver.Prerelease(rel.TagName) != "" {
 		return nil, fmt.Errorf("latest release has an unexpected tag %q", rel.TagName)
 	}
 	return &rel, nil
@@ -124,9 +119,9 @@ func fetchLatestRelease(ctx context.Context) (*ghRelease, error) {
 // ---------- background check for the TUI ----------
 
 type updateAvailableMsg struct{ version string }
-
 type updateCache struct {
 	Checked time.Time `json:"checked"`
+	Current string    `json:"current"`
 	Latest  string    `json:"latest"`
 }
 
@@ -135,38 +130,41 @@ func updateCachePath() string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(dir, "paseo-tui", "update-check.json")
+	return filepath.Join(dir, "paseo-tui", "fork-ci-update-check.json")
 }
 
-// checkForUpdateCmd reports a newer release, if any. The network is asked at most once per
-// checkInterval; failures are silent and retried on the next interval.
+// Background metadata checks are public, read-only, and never request
+// credentials. Explicit update independently revalidates all gates and bytes.
 func checkForUpdateCmd() tea.Cmd {
-	if !updateCheck || os.Getenv(noCheckEnv) != "" || !isRelease(version) {
+	if !updateCheck || os.Getenv(noCheckEnv) != "" || (!isForkCIVersion(version) && !isRelease(version)) {
 		return nil
 	}
 	return func() tea.Msg {
 		path := updateCachePath()
-		var c updateCache
+		var cache updateCache
 		if data, err := os.ReadFile(path); err == nil {
-			_ = json.Unmarshal(data, &c)
+			_ = json.Unmarshal(data, &cache)
 		}
-		if time.Since(c.Checked) > checkInterval || c.Checked.After(time.Now()) {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		now := time.Now()
+		if cache.Current != version || now.Sub(cache.Checked) > checkInterval || cache.Checked.After(now) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			rel, err := fetchLatestRelease(ctx)
-			c.Checked = time.Now()
-			if err == nil {
-				c.Latest = rel.TagName
+			cache = updateCache{Checked: now, Current: version}
+			g := newCIGitHub(false)
+			if candidate, err := latestCI(ctx, g, runtime.GOOS); err == nil {
+				if yes, e := ciIsNewer(ctx, g, candidate, version); e == nil && yes {
+					cache.Latest = candidate.version()
+				}
 			}
 			if path != "" {
-				if data, err := json.Marshal(c); err == nil {
+				if data, err := json.Marshal(cache); err == nil {
 					_ = os.MkdirAll(filepath.Dir(path), 0o755)
-					_ = os.WriteFile(path, data, 0o644)
+					_ = os.WriteFile(path, data, 0o600)
 				}
 			}
 		}
-		if newer(c.Latest, version) {
-			return updateAvailableMsg{version: c.Latest}
+		if isForkCIVersion(cache.Latest) && cache.Latest != version {
+			return updateAvailableMsg{version: cache.Latest}
 		}
 		return nil
 	}
@@ -175,60 +173,108 @@ func checkForUpdateCmd() tea.Cmd {
 // ---------- paseo-tui update ----------
 
 func runUpdate(args []string) error {
-	fs := flag.NewFlagSet("update", flag.ExitOnError)
-	checkOnly := fs.Bool("check", false, "only report whether a newer release exists")
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	checkOnly := fs.Bool("check", false, "only report the available build")
+	stable := fs.Bool("stable", false, "use a signed stable release of the fork instead of main CI")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: paseo-tui update [--check]\n\nInstall the latest release of paseo-tui in place of this binary.")
+		fmt.Fprintln(fs.Output(), "Usage: paseo-tui update [--check] [--stable]\n\nInstall the latest platform-verified main CI build of d4em0n/paseo-tui. Use --stable for a signed fork release.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
-
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected arguments; use paseo-tui update --help")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	rel, err := fetchLatestRelease(ctx)
+	if *stable {
+		return runStableUpdate(ctx, *checkOnly)
+	}
+	if _, _, err := platformArchive(runtime.GOOS, runtime.GOARCH); err != nil {
+		return err
+	}
+	g := newCIGitHub(true)
+	candidate, err := latestCI(ctx, g, runtime.GOOS)
 	if err != nil {
 		return err
 	}
-	if !isRelease(version) {
-		fmt.Printf("This is a development build (%s); the latest release is %s.\n", version, rel.TagName)
-		fmt.Println("Update a source checkout with: git pull && make")
+	yes, err := ciIsNewer(ctx, g, candidate, version)
+	if err != nil {
+		return err
+	}
+	if !yes {
+		if version == candidate.version() {
+			fmt.Printf("paseo-tui %s is up to date (%s).\n", version, candidate.status())
+		} else {
+			fmt.Printf("No newer verified main CI build (installed %s; latest eligible %s).\n", version, candidate.version())
+		}
+		if candidate.MainHead != candidate.Run.HeadSHA {
+			fmt.Println("A newer main commit is not yet eligible.")
+		}
 		return nil
 	}
-	if !newer(rel.TagName, version) {
-		fmt.Printf("paseo-tui %s is up to date.\n", version)
-		return nil
+	fmt.Printf("paseo-tui %s is available (installed %s; %s).\n%s\n", candidate.version(), version, candidate.status(), candidate.url())
+	if candidate.MainHead != candidate.Run.HeadSHA {
+		fmt.Println("A newer main commit is not yet eligible; this is the latest verified build.")
 	}
 	if *checkOnly {
-		fmt.Printf("paseo-tui %s is available (you have %s): %s\n", rel.TagName, version, rel.HTMLURL)
 		fmt.Println("Install it with: paseo-tui update")
 		return nil
 	}
-
-	exe, err := os.Executable()
+	exe, err := updateExecutablePath()
 	if err != nil {
 		return err
 	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = resolved
+	fmt.Println("Downloading and verifying the CI artifact…")
+	bin, err := downloadCI(ctx, g, candidate, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return err
 	}
-	if pm, cmd := packageManager(exe); pm != "" {
-		return fmt.Errorf("paseo-tui was installed with %s, so update it there: %s", pm, cmd)
+	if err := installVerifiedExecutable(exe, bin, candidate.version()); err != nil {
+		return err
 	}
+	fmt.Printf("✓ paseo-tui %s installed at %s (artifact digest, archive checksum and exact commit verified)\n", candidate.version(), exe)
+	return nil
+}
 
-	base := fmt.Sprintf("paseo-tui_%s_%s", runtime.GOOS, runtime.GOARCH)
-	archive := base + ".tar.gz"
-	binName := "paseo-tui"
-	if runtime.GOOS == "windows" {
-		archive, binName = base+".zip", "paseo-tui.exe"
-	}
-	fmt.Printf("Updating paseo-tui %s → %s\n", version, rel.TagName)
-
-	get := func(name string, limit int64) ([]byte, error) {
-		url := rel.assetURL(name)
-		if url == "" {
-			return nil, fmt.Errorf("release %s has no %s", rel.TagName, name)
+func runStableUpdate(ctx context.Context, checkOnly bool) error {
+	rel, err := fetchLatestRelease(ctx)
+	if err != nil {
+		var status githubStatusError
+		if errors.As(err, &status) && status.code == http.StatusNotFound {
+			return errors.New("no stable release has been published in d4em0n/paseo-tui; use paseo-tui update for the CI channel")
 		}
-		return httpGet(ctx, url, limit)
+		return err
+	}
+	if !validForkReleaseKey() {
+		return fmt.Errorf("fork stable release %s exists, but this build has no trusted fork signing key; not installing. Use the verified CI channel", rel.TagName)
+	}
+	if isRelease(version) && !newer(rel.TagName, version) {
+		fmt.Printf("paseo-tui %s is up to date on the stable channel.\n", version)
+		return nil
+	}
+	fmt.Printf("Fork stable release %s is available (installed %s).\n", rel.TagName, version)
+	if checkOnly {
+		return nil
+	}
+	exe, err := updateExecutablePath()
+	if err != nil {
+		return err
+	}
+	archive, member, err := platformArchive(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return err
+	}
+	get := func(name string, limit int64) ([]byte, error) {
+		want := "https://github.com/" + repoSlug + "/releases/download/" + rel.TagName + "/" + name
+		if rel.assetURL(name) != want {
+			return nil, fmt.Errorf("fork stable release %s has no expected %s asset", rel.TagName, name)
+		}
+		return httpGet(ctx, want, limit)
 	}
 	sums, err := get("checksums.txt", 1<<20)
 	if err != nil {
@@ -238,7 +284,7 @@ func runUpdate(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := verifySignature(releasePublicKeyPEM, sums, sig); err != nil {
+	if err := verifySignature(forkReleasePublicKeyPEM, sums, sig); err != nil {
 		return err
 	}
 	data, err := get(archive, maxArchiveSize)
@@ -248,15 +294,40 @@ func runUpdate(args []string) error {
 	if err := verifyChecksum(sums, archive, data); err != nil {
 		return err
 	}
-	bin, err := extractBinary(archive, data, base+"/"+binName)
+	bin, err := extractBinary(archive, data, member)
 	if err != nil {
 		return err
 	}
-	if err := replaceExecutable(exe, bin); err != nil {
+	if err := installVerifiedExecutable(exe, bin, rel.TagName); err != nil {
 		return err
 	}
-	fmt.Printf("✓ paseo-tui %s installed at %s (signature and checksum verified)\n", rel.TagName, exe)
+	fmt.Printf("✓ paseo-tui %s installed at %s (fork signature and checksum verified)\n", rel.TagName, exe)
 	return nil
+}
+
+func validForkReleaseKey() bool {
+	block, _ := pem.Decode(forkReleasePublicKeyPEM)
+	if block == nil {
+		return false
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return false
+	}
+	pub, ok := key.(ed25519.PublicKey)
+	if !ok {
+		return false
+	}
+	// An accidentally copied upstream key is not a fork trust anchor.
+	upstream, _ := pem.Decode(releasePublicKeyPEM)
+	if upstream != nil {
+		if original, e := x509.ParsePKIXPublicKey(upstream.Bytes); e == nil {
+			if u, ok := original.(ed25519.PublicKey); ok && bytes.Equal(u, pub) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // verifySignature checks a base64 Ed25519 signature of msg against a PEM public key.
@@ -280,106 +351,72 @@ func verifySignature(pubPEM, msg, sigB64 []byte) error {
 	return nil
 }
 
-// verifyChecksum checks data against the "<sha256>  <name>" line for name in sums.
+// verifyChecksum validates the one exact manifest entry and refuses ambiguous duplicates.
 func verifyChecksum(sums []byte, name string, data []byte) error {
+	found := false
 	for _, line := range strings.Split(string(sums), "\n") {
 		f := strings.Fields(line)
-		if len(f) == 2 && strings.TrimPrefix(f[1], "*") == name {
-			sum := sha256.Sum256(data)
-			if !strings.EqualFold(f[0], hex.EncodeToString(sum[:])) {
-				return fmt.Errorf("%s: checksum mismatch; not installing", name)
-			}
-			return nil
+		if len(f) != 2 || strings.TrimPrefix(f[1], "*") != name {
+			continue
+		}
+		if found {
+			return fmt.Errorf("duplicate checksum for %s; not installing", name)
+		}
+		found = true
+		expected, err := hex.DecodeString(f[0])
+		sum := sha256.Sum256(data)
+		if err != nil || !bytes.Equal(expected, sum[:]) {
+			return fmt.Errorf("%s: checksum mismatch; not installing", name)
 		}
 	}
-	return fmt.Errorf("checksums.txt has no entry for %s", name)
+	if !found {
+		return fmt.Errorf("checksum manifest has no entry for %s", name)
+	}
+	return nil
 }
 
-// extractBinary returns the file at member from a .tar.gz or .zip archive.
+// extractBinary never extracts the archive to disk or follows an archive symlink.
 func extractBinary(archive string, data []byte, member string) ([]byte, error) {
 	if strings.HasSuffix(archive, ".zip") {
-		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range zr.File {
-			if f.Name == member {
-				rc, err := f.Open()
-				if err != nil {
-					return nil, err
-				}
-				defer rc.Close()
-				return io.ReadAll(io.LimitReader(rc, maxArchiveSize))
-			}
-		}
-		return nil, fmt.Errorf("%s not found in %s", member, archive)
+		return zipMember(data, member, maxArchiveSize)
 	}
 	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
-	tr := tar.NewReader(gz)
+	defer gz.Close()
+	bounded := &io.LimitedReader{R: gz, N: 2*maxArchiveSize + 1}
+	tr := tar.NewReader(bounded)
+	var bin []byte
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
-			return nil, fmt.Errorf("%s not found in %s", member, archive)
+			break
 		}
 		if err != nil {
 			return nil, err
 		}
-		if h.Name == member && h.Typeflag == tar.TypeReg {
-			return io.ReadAll(io.LimitReader(tr, maxArchiveSize))
+		if h.Name != member {
+			continue
+		}
+		if bin != nil {
+			return nil, fmt.Errorf("duplicate binary member %s", member)
+		}
+		if h.Typeflag != tar.TypeReg || h.Size < 0 || h.Size > maxArchiveSize {
+			return nil, fmt.Errorf("invalid binary member %s", member)
+		}
+		bin, err = readLimited(tr, maxArchiveSize)
+		if err != nil {
+			return nil, err
 		}
 	}
-}
-
-// replaceExecutable swaps exe for bin. The new file is written next to exe and renamed over it, so an
-// interrupted update never leaves a half-written binary. Windows can't overwrite a running .exe but can
-// rename it, so the old one is moved aside and removed on the next start.
-func replaceExecutable(exe string, bin []byte) error {
-	dir := filepath.Dir(exe)
-	tmp, err := os.CreateTemp(dir, ".paseo-tui-update-*")
-	if err != nil {
-		if errors.Is(err, os.ErrPermission) {
-			return fmt.Errorf("no permission to write to %s; run the update with sudo, or as the user that installed it", dir)
-		}
-		return err
+	if bounded.N <= 0 {
+		return nil, errors.New("tar archive exceeds decompression limit")
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op once renamed
-	if _, err := tmp.Write(bin); err != nil {
-		tmp.Close()
-		return err
+	if len(bin) == 0 {
+		return nil, fmt.Errorf("%s not found in %s", member, archive)
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpName, 0o755); err != nil {
-		return err
-	}
-	if runtime.GOOS == "windows" {
-		old := exe + ".old"
-		_ = os.Remove(old)
-		if err := os.Rename(exe, old); err != nil {
-			return err
-		}
-		if err := os.Rename(tmpName, exe); err != nil {
-			_ = os.Rename(old, exe)
-			return err
-		}
-		return nil
-	}
-	return os.Rename(tmpName, exe)
-}
-
-// cleanupOldExecutable removes the binary a Windows update moved aside.
-func cleanupOldExecutable() {
-	if runtime.GOOS != "windows" {
-		return
-	}
-	if exe, err := os.Executable(); err == nil {
-		_ = os.Remove(exe + ".old")
-	}
+	return bin, nil
 }
 
 // hasPacman reports whether this is an Arch-based system; a variable so tests can fake it.
@@ -392,13 +429,13 @@ func packageManager(exe string) (name, cmd string) {
 	switch {
 	case strings.Contains(p, "/Cellar/") || strings.Contains(p, "/homebrew/") || strings.Contains(p, "/linuxbrew/"):
 		// brew upgrade only refreshes taps once its auto-update interval (a day) has passed
-		return "Homebrew", "brew update && brew upgrade paseo-tui"
+		return "Homebrew", "install the fork CI archive separately"
 	case strings.Contains(strings.ToLower(p), "/scoop/apps/"):
-		return "Scoop", "scoop update paseo-tui"
+		return "Scoop", "install the fork CI archive separately"
 	case strings.HasPrefix(p, "/nix/store/"):
-		return "Nix", "update your Nix configuration"
+		return "Nix", "update your Nix configuration to use the fork"
 	case p == "/usr/bin/paseo-tui" && hasPacman():
-		return "the AUR (paseo-tui-bin)", "yay -Syu paseo-tui-bin, or your AUR helper"
+		return "the AUR (paseo-tui-bin)", "install the fork CI archive separately from paseo-tui-bin"
 	case p == "/usr/bin/paseo-tui":
 		return "a .deb, .rpm or .apk package", "install the new package from " +
 			"https://github.com/" + repoSlug + "/releases/latest"

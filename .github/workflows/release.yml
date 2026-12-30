@@ -41,6 +41,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Require a fork-specific stable signing trust anchor
+        if: ${{ github.repository == 'd4em0n/paseo-tui' }}
+        run: |
+          openssl pkey -pubin -in keys/fork-release.pub.pem -text -noout | grep -q ED25519
+          openssl pkey -pubin -in keys/fork-release.pub.pem -outform DER -out "$RUNNER_TEMP/fork.pub.der"
+          openssl pkey -pubin -in keys/release.pub.pem -outform DER -out "$RUNNER_TEMP/upstream.pub.der"
+          if cmp -s "$RUNNER_TEMP/fork.pub.der" "$RUNNER_TEMP/upstream.pub.der"; then
+            echo "::error::The fork must use its own signing key"; exit 1
+          fi
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -60,7 +70,16 @@ jobs:
           if ! grep -q '[^[:space:]]' notes.md; then
             echo "::error::CHANGELOG.md has no section for ${TAG#v}"; exit 1
           fi
-          cat >> notes.md <<EOF
+          if [ "$GITHUB_REPOSITORY" = "d4em0n/paseo-tui" ]; then
+            cat >> notes.md <<EOF
+
+          ## Install
+
+          Download an archive below from this fork. The fork does not publish to upstream Homebrew, Scoop or AUR repositories.
+
+          EOF
+          else
+            cat >> notes.md <<EOF
 
           ## Install
 
@@ -70,7 +89,11 @@ jobs:
           scoop install emielvangoor/paseo-tui                         # Windows
           \`\`\`
 
-          Or download a file below:
+          EOF
+          fi
+          cat >> notes.md <<EOF
+
+          Download a file below:
 
           | Platform | Download |
           |---|---|
@@ -81,7 +104,7 @@ jobs:
           | Alpine | \`paseo-tui_${TAG#v}_x86_64.apk\` / \`paseo-tui_${TAG#v}_aarch64.apk\` |
           | Windows x86_64 / ARM64 | \`paseo-tui_windows_amd64.zip\` / \`paseo-tui_windows_arm64.zip\` |
 
-          Installed from an archive? \`paseo-tui update\` installs new releases (0.2.0 and later).
+          Installed from an archive? \`paseo-tui update --stable\` installs a signed fork release. Default update follows verified CI builds.
 
           To verify a download by hand:
 
@@ -103,7 +126,7 @@ jobs:
 
       # Homebrew, Scoop and AUR manifests with this release's checksums (stable releases only).
       - name: Render package-manager manifests
-        if: ${{ !contains(github.ref_name, '-') }}
+        if: ${{ github.repository == 'emielvangoor/paseo-tui' && !contains(github.ref_name, '-') }}
         run: packaging/render.sh "$TAG"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -119,6 +142,7 @@ jobs:
             dist/pkg
             notes.md
             keys/release.pub.pem
+            keys/fork-release.pub.pem
           if-no-files-found: error
           include-hidden-files: true # dist/pkg/aur/.SRCINFO
           retention-days: 7
@@ -158,7 +182,12 @@ jobs:
           shred -u "$key"
           # The signature must verify against the public key the binaries embed.
           base64 -d dist/checksums.txt.sig > "$RUNNER_TEMP/sig.bin"
-          openssl pkeyutl -verify -rawin -pubin -inkey keys/release.pub.pem \
+          case "$GITHUB_REPOSITORY" in
+            d4em0n/paseo-tui) pub=keys/fork-release.pub.pem ;;
+            emielvangoor/paseo-tui) pub=keys/release.pub.pem ;;
+            *) echo "::error::No configured release signing trust anchor for this repository"; exit 1 ;;
+          esac
+          openssl pkeyutl -verify -rawin -pubin -inkey "$pub" \
             -in dist/checksums.txt -sigfile "$RUNNER_TEMP/sig.bin"
 
       - name: Attest build provenance
@@ -197,7 +226,7 @@ jobs:
   distribute:
     name: Publish to ${{ matrix.channel }}
     needs: publish
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: ${{ github.repository == 'emielvangoor/paseo-tui' && !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: release
@@ -239,7 +268,7 @@ jobs:
     name: Verify Homebrew install
     needs: [publish, distribute]
     # Runs even if another channel failed; checks only its own.
-    if: ${{ always() && needs.publish.result == 'success' && !contains(github.ref_name, '-') }}
+    if: ${{ always() && github.repository == 'emielvangoor/paseo-tui' && needs.publish.result == 'success' && !contains(github.ref_name, '-') }}
     runs-on: macos-latest
     timeout-minutes: 15
     permissions: {}
@@ -255,7 +284,7 @@ jobs:
     name: Verify Scoop install
     needs: [publish, distribute]
     # Runs even if another channel failed; checks only its own.
-    if: ${{ always() && needs.publish.result == 'success' && !contains(github.ref_name, '-') }}
+    if: ${{ always() && github.repository == 'emielvangoor/paseo-tui' && needs.publish.result == 'success' && !contains(github.ref_name, '-') }}
     runs-on: windows-latest
     timeout-minutes: 15
     permissions: {}
@@ -276,7 +305,7 @@ jobs:
     name: Verify AUR install
     needs: [publish, distribute]
     # Runs even if another channel failed; checks only its own.
-    if: ${{ always() && needs.publish.result == 'success' && !contains(github.ref_name, '-') && vars.AUR_PUBLISH == 'true' }}
+    if: ${{ always() && github.repository == 'emielvangoor/paseo-tui' && needs.publish.result == 'success' && !contains(github.ref_name, '-') && vars.AUR_PUBLISH == 'true' }}
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     timeout-minutes: 15
