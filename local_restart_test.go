@@ -176,3 +176,44 @@ func TestResumeEnvironmentIsOneShot(t *testing.T) {
 		t.Fatal("resume environment not consumed")
 	}
 }
+
+func TestPostponedUpdateCanBeReopenedFromShortcutAndPalette(t *testing.T) {
+	m := historyTestModel(t)
+	path, c := restartFixture(t)
+	m.binaryWatcher = &binaryWatcher{path: path}
+	m.handleLocalBinary(c)
+	m.postponeLocalRestart()
+	m.handleLocalBinary(c)
+	if m.overlay != ovNone || !strings.Contains(m.localRestartNotice(), "R restart") {
+		t.Fatal("decline hid the discoverable manual restart or prompted again")
+	}
+	p := NewPalette(&m)
+	found := false
+	for _, a := range p.actions {
+		if a.key == "R" && a.title == "Restart to update" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("command center did not expose installed restart")
+	}
+	m.input.SetValue("draft")
+	next, _ := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	m = next.(Model)
+	if m.overlay != ovNone || !strings.Contains(m.status, "finish your draft") || m.input.Value() != "draft" {
+		t.Fatal("manual restart bypassed draft gate")
+	}
+	m.input.Reset()
+	next, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	m = next.(Model)
+	if m.overlay != ovLocalRestart {
+		t.Fatal("manual R did not reopen dismissed restart")
+	}
+	m.postponeLocalRestart()
+	m.localCandidate = nil
+	for _, a := range NewPalette(&m).actions {
+		if a.key == "R" {
+			t.Fatal("restart shown without installed update")
+		}
+	}
+}

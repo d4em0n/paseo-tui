@@ -89,6 +89,7 @@ var helpSections = []helpSection{
 		{"? · q", "this help · quit (asks; q q or ctrl+c quits)"},
 		{"c", "settings (saved to config.toml; edits there apply live)"},
 		{"ctrl+r", "reload / reconnect"},
+		{"R", "restart to use installed update"},
 		{"S", "start the local daemon (when it's down)"},
 	}},
 }

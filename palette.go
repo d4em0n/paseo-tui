@@ -140,6 +140,9 @@ func NewPalette(m *Model) *Palette {
 		{"ctrl+r", "Reload transcript / reconnect", "ctrl+r"},
 		{"?", "Keyboard shortcuts", "?"},
 	}
+	if m.localCandidate != nil {
+		p.actions = append([]paletteAction{{"R", "Restart to update", "R"}}, p.actions...)
+	}
 	if m.down && m.local {
 		p.actions = append([]paletteAction{{"S", "Start local daemon", "S"}}, p.actions...)
 	}

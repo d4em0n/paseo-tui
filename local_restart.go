@@ -321,13 +321,30 @@ func (m *Model) handleLocalBinary(candidate *installedBinary) {
 }
 
 func (m Model) localRestartNotice() string {
-	if m.localCandidate == nil || m.localCandidate.digest == m.dismissedRestart {
+	if m.localCandidate == nil {
 		return ""
 	}
 	if reason := m.restartBlocker(); reason != "" {
 		return " Restart available · " + reason
 	}
-	return " Restart available"
+	if m.focus == focusInput {
+		return " Update installed · Esc, then R restart"
+	}
+	return " Update installed · R restart"
+}
+
+// Opening the prompt by hand is always possible after declining it. Do not
+// clear the dismissal, because only a new binary should prompt automatically.
+func (m *Model) openLocalRestart() {
+	if m.binaryWatcher == nil || !replacementStillInstalled(m.binaryWatcher.path, m.localCandidate) {
+		m.setStatus("No installed update waiting for restart", false)
+		return
+	}
+	if blocker := m.restartBlocker(); blocker != "" {
+		m.setStatus("Restart deferred: "+blocker, false)
+		return
+	}
+	m.overlay = ovLocalRestart
 }
 
 func (m Model) localRestartView() string {
@@ -349,7 +366,7 @@ func (m *Model) postponeLocalRestart() {
 		m.dismissedRestart = m.localCandidate.digest
 	}
 	m.overlay = ovNone
-	m.setStatus("Restart postponed; relaunch this pane when convenient", false)
+	m.setStatus("Restart postponed; R restarts when ready", false)
 }
 
 func (m *Model) requestLocalRestart() tea.Cmd {

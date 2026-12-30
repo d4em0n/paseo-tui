@@ -22,7 +22,7 @@ func main() {
 	}
 
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Usage: paseo-tui [flags]\n       paseo-tui update [--check]\n\nFlags:")
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: paseo-tui [flags]\n       paseo-tui update [--stable] [--check]\n\nFlags:")
 		flag.PrintDefaults()
 	}
 	host := flag.String("host", "", "daemon endpoint (host:port, tcp://, ssh, or pairing URL), e.g. 192.168.1.20:6767")
@@ -30,7 +30,7 @@ func main() {
 	node := flag.String("node", "", "JavaScript runtime for the bridge (default: node on PATH, else Paseo's built-in runtime)")
 	bridge := flag.String("bridge", "", "path to paseo-bridge.mjs (default: the copy embedded in this binary)")
 	showVersion := flag.Bool("version", false, "print version")
-	noUpdateCheck := flag.Bool("no-update-check", false, "don't check for new releases (also: "+noCheckEnv+"=1)")
+	noUpdateCheck := flag.Bool("no-update-check", false, "don't check for remote updates (local installed-build notice still works; also: "+noCheckEnv+"=1)")
 	flag.Parse()
 	updateCheck = !*noUpdateCheck
 

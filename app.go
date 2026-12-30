@@ -1985,6 +1985,8 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "v":
 		m.render.Verbose = !m.render.Verbose
 		m.refreshViewport()
+	case "R":
+		m.openLocalRestart()
 	case "ctrl+r":
 		if m.br != nil && !m.connected {
 			return m, m.call("Reconnected", "reconnect", nil)
