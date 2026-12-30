@@ -146,9 +146,7 @@ restart flow as the default UI. No webview or separate service is needed.
 On terminals without the required TSP capabilities the app restores the
 terminal and falls back to the normal TUI.
 
-Click a workspace/chat or use keyboard shortcuts. The transcript scrolls
-natively; Page Up/Down moves the transcript and **Load older messages** retrieves
-older history. Tern enhanced clipboard/file-drop works where the client delivers
+The native view is a focused chat, not a duplicate desktop sidebar. Click the folder/chat chip or press `b` to open the searchable native conversation picker; `Ctrl+P` opens the full command center. Click the model chip for the native model/effort picker. Press `d` or click the context chip (when usage is reported) for the native read-only context panel. The transcript scrolls with Tern; Page Up/Down navigates message anchors, `G` returns to the latest message, and **Load earlier messages** retrieves older history. The ANSI mode retains its original sidebar and pixel-independent keyboard scrolling. Tern enhanced clipboard/file-drop works where the client delivers
 supported MIME bytes or paths accessible to the machine running Paseo TUI.
 Image previews are bounded and generated only from explicit draft attachments.
 Untrusted transcript image URLs are not loaded automatically. Embedded

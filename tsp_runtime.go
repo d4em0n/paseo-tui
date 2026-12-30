@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,43 +19,43 @@ const tspMaxDraftBytes = 1 << 20
 // inside that region so only conversation/workspace lists scroll, regardless
 // of pane dimensions or streaming transcript size. Scoped to our roles.
 const tspLayoutCSS = `
-[data-role='paseo.layout'] { height:100%; min-height:0; max-height:100%; overflow:hidden; flex:1 1 0; }
-[data-role='paseo.conversation'],[data-role='paseo.sidebar'] { height:100%; min-height:0; max-height:100%; overflow:hidden; }
-[data-role='paseo.scroll'],[data-role='paseo.transcript'] { flex:1 1 0; min-height:0; overflow:hidden; }
-[data-role='paseo.sidebar'] { padding-right:8px; border-right:1px solid var(--well-line); }
-[data-role='paseo.project'],[data-role='paseo.workspace'] { justify-content:flex-start !important; text-align:left !important; min-width:0; }
-[data-role='paseo.project'] .sf-btn-label,[data-role='paseo.workspace'] .sf-btn-label { flex:1; text-align:left !important; }
-[data-role='paseo.project'] { color:var(--t2); font-weight:500; margin-top:6px; }
-[data-role='paseo.workspace'] { margin-left:10px; color:var(--t3); }
-[data-role='paseo.sidebar-title'] { font-size:0.92em; color:var(--t3); }
-[data-role='paseo.header'],[data-role='paseo.tabs'],[data-role='paseo.transcript'] > .sf-scroll-view { max-width:880px; width:100%; margin-left:auto; margin-right:auto; }
-[data-role='paseo.header'] { padding:2px 4px 8px; border-bottom:1px solid var(--well-line); }
-[data-role='paseo.heading'] { font-weight:600; min-width:0; }
-[data-role='paseo.transcript'] > .sf-scroll-view { padding:10px 4px 12px; gap:10px; }
-[data-role='paseo.prompt'] .sf-msg-body { background-color:var(--l1) !important; border-radius:18px !important; color:var(--t1); }
-[data-role='paseo.work'] { color:var(--t3); }
+[data-role='paseo.older'] { justify-content:center; }
+[data-role='omp.user'] .sf-msg-body { background-color:var(--l2) !important; }
+[data-role='omp.composer.bar'] [data-role='paseo.model'] { border:1px solid var(--well-line) !important; border-radius:18px !important; min-width:0; flex-shrink:1; color:var(--t1); padding:0 8px; }
+[data-role='paseo.reply'] :is(h1,h2,h3) { color:var(--t1); }
+[data-role='paseo.welcome'] { align-items:center; padding:28px 0; }
+[data-role='paseo.welcome-title'] { font-size:1.8em; font-weight:650; color:var(--t1); }
+[data-role='paseo.welcome-copy'] { color:var(--t3); font-size:0.95em; }
+[data-role='paseo.status-note'] { text-align:center; color:var(--t3); font-size:0.9em; }
+[data-role='paseo.pending'] { max-width:736px; margin:auto; padding:6px 10px; border-radius:12px; }
+[data-role='omp.composer.bar'] { align-items:center; }
+[data-role='omp.composer.bar'] [data-role='paseo.chip'] { min-width:0; flex-shrink:1; font-weight:500; border-radius:14px !important; color:var(--t3); }
+[data-role='omp.composer.bar'] .sf-btn-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+[data-role='omp.composer.bar'] [data-role='paseo.send'] { flex-shrink:0; border-radius:50% !important; width:32px; height:32px; min-width:32px; padding:0; background-color:var(--l2) !important; color:var(--t1) !important; }
+[data-role='omp.composer.bar'] [data-role='paseo.send']:disabled { opacity:.45; }
+[data-role='paseo.editor'] { border:none !important; background:transparent !important; font-family:inherit; }
+[data-role='paseo.tool'] { color:var(--t3); }
 [data-role='paseo.thought'] { color:var(--t3); font-style:italic; }
-[data-role='paseo.reply'] .mfig { max-width:640px; align-self:center; margin-left:auto !important; margin-right:auto !important; }
-[data-role='paseo.dock-body'] { min-width:0; }
-[data-role='paseo.composer'] { width:100%; max-width:736px; margin-left:auto; margin-right:auto; padding:8px; background-color:var(--l1) !important; border:1px solid var(--well-line) !important; border-radius:18px !important; }
-[data-role='paseo.editor'],[data-role='paseo.composer-bar'],[data-role='paseo.attachments'],[data-role='paseo.dock-status'] { width:100%; min-width:0; }
-[data-role='paseo.editor'] { background-color:transparent !important; border-color:transparent !important; }
-[data-role='paseo.composer-bar'] { padding:2px 4px; }
-[data-role='paseo.meta'] { font-size:0.92em; }
+[data-role='paseo.context-card'] { padding:16px; gap:12px; }
+[data-role='paseo.context-caption'] { color:var(--t3); font-size:.9em; }
 `
 
 // The bridge, commands and draft/send policy belong to Model. Native mode
 // changes rendering and input only; it never creates a second bridge watcher.
 type tspRuntime struct {
-	ctx       context.Context
-	session   *tern.Session
-	surface   *tern.Surface
-	epoch     int
-	focusID   string
-	paste     tspPasteState
-	previews  map[string]bool
-	selectAll tspSelection
-	err       error
+	ctx            context.Context
+	session        *tern.Session
+	surface        *tern.Surface
+	epoch          int
+	focusID        string
+	scrollGen      uint64
+	scrollAnchor   string
+	reportedStatus string
+	reportedTitle  string
+	paste          tspPasteState
+	previews       map[string]bool
+	selectAll      tspSelection
+	err            error
 }
 
 type tspInputMsg struct {
@@ -73,7 +72,7 @@ func (r *tspRuntime) open() error {
 	r.focusID = ""
 	var err error
 	r.surface, err = r.session.Open(tern.SurfaceOptions{
-		ID: fmt.Sprintf("paseo-%d", r.epoch), Mode: tern.Screen,
+		ID: fmt.Sprintf("paseo-%d", r.epoch), Mode: tern.Inline, Chat: true,
 		Title: "Paseo TUI", Role: "paseo.session", Font: tern.FontSans, Discard: true,
 	})
 	if err != nil {
@@ -114,6 +113,7 @@ func runTSPProgram(m Model) (tea.Model, bool, error) {
 		return m, false, err
 	}
 	m.tspNative = true
+	defer os.Stdout.WriteString("\x1b]7501;state=clear:app=paseo-tui\x1b\\")
 	p := tea.NewProgram(tspProgramModel{m, r}, tea.WithInput(nil),
 		tea.WithOutput(io.Discard), tea.WithoutRenderer(), tea.WithContext(ctx))
 	final, err := p.Run()
@@ -174,7 +174,7 @@ func (w tspProgramModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					break
 				}
 				if by := tspNativeScroll(w.model, k); by != "" && r.session.Caps().HasKind("scroll") {
-					if err := r.surface.Scroll(tspTranscriptID(w.model), by); err != nil {
+					if err := r.scrollChat(w.model, by); err != nil {
 						r.err = err
 						return w, tea.Quit
 					}
@@ -226,10 +226,7 @@ func (w tspProgramModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					r.focusID = ""
 				}
 			default:
-				if ev.Type() == "scroll" {
-					tspScrollReport(&w.model, ev.Raw())
-					break
-				}
+
 				if m, c, used := tspViewEvent(w.model, ev); used {
 					w.model, cmd = m, c
 				}
@@ -264,6 +261,17 @@ func (w tspProgramModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		r.err = err
 		return w, tea.Quit
 	}
+	if r.scrollGen != w.model.watchGen {
+		r.scrollAnchor = ""
+		if tail := tspLastChatNode(w.model); tail != "" {
+			r.scrollGen = w.model.watchGen
+			if err := r.surface.Reveal(tail, "end"); err != nil {
+				r.err = err
+				return w, tea.Quit
+			}
+		}
+	}
+
 	focus := ""
 	if w.model.focus == focusInput && tspCanEdit(w.model) {
 		focus = tspComposerID(w.model)
@@ -277,6 +285,7 @@ func (w tspProgramModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		r.focusID = focus
 	}
+	r.reportSelected(w.model)
 	return w, tea.Batch(cmd, next)
 }
 
@@ -291,31 +300,64 @@ func tspKey(m Model, k tea.KeyMsg) (Model, tea.Cmd) { return tspModelUpdate(m, k
 
 // Match the default transcript shortcuts, but move the actual native
 // scroll region instead of the invisible ANSI viewport.
-func tspTranscriptKey(m Model) string { return fmt.Sprintf("transcript-%d", m.watchGen) }
-func tspTranscriptID(m Model) string  { return "main.layout.conversation." + tspTranscriptKey(m) }
-
-// Scroll reports are optional terminal events not yet typed by SDK 1.0.7.
-// Match the watch generation embedded in the native scroll node ID, so a
-// delayed report cannot overwrite the next chat's cached follow state.
-func tspScrollReport(m *Model, raw []byte) {
-	var ev struct {
-		ID    string `json:"id"`
-		Value struct {
-			Top  float64 `json:"top"`
-			View struct {
-				H float64 `json:"h"`
-			} `json:"view"`
-			Content struct {
-				H float64 `json:"h"`
-			} `json:"content"`
-		} `json:"value"`
+// Inline chat main scrolls with the host. The native protocol reveal op
+// targets direct transcript nodes (scroll op itself ignores inline main).
+func tspChatNodes(m Model) []string {
+	var nodes []string
+	if m.historyHasOlder || m.historyOlderLoading {
+		nodes = append(nodes, "main.older")
 	}
-	if json.Unmarshal(raw, &ev) != nil || ev.ID != tspTranscriptID(*m) || ev.Value.View.H <= 0 || ev.Value.Content.H < 0 || ev.Value.Top < 0 {
-		return
+	if m.timeline != nil {
+		for i, e := range m.timeline.Entries {
+			if e != nil {
+				nodes = append(nodes, "main."+tspEntryKey(m, e, i))
+			}
+		}
 	}
-	m.follow = ev.Value.Top+ev.Value.View.H >= ev.Value.Content.H-3
+	return nodes
 }
-
+func tspLastChatNode(m Model) string {
+	nodes := tspChatNodes(m)
+	if len(nodes) == 0 {
+		return ""
+	}
+	return nodes[len(nodes)-1]
+}
+func (r *tspRuntime) scrollChat(m Model, by string) error {
+	nodes := tspChatNodes(m)
+	if len(nodes) == 0 {
+		return nil
+	}
+	i := len(nodes) - 1
+	for n, k := range nodes {
+		if k == r.scrollAnchor {
+			i = n
+			break
+		}
+	}
+	switch by {
+	case "line-up":
+		i--
+	case "line-down":
+		i++
+	case "page-up":
+		i -= max(2, m.height/8)
+	case "page-down":
+		i += max(2, m.height/8)
+	case "start":
+		i = 0
+	case "end":
+		i = len(nodes) - 1
+	}
+	i = min(max(0, i), len(nodes)-1)
+	r.scrollAnchor = nodes[i]
+	at := "start"
+	if by == "end" || i == len(nodes)-1 {
+		at = "end"
+		r.scrollAnchor = ""
+	}
+	return r.surface.Reveal(nodes[i], at)
+}
 func tspNativeScroll(m Model, k tea.KeyMsg) string {
 	if m.overlay != ovNone {
 		return ""
@@ -334,9 +376,9 @@ func tspNativeScroll(m Model, k tea.KeyMsg) string {
 		return "line-up"
 	case "J":
 		return "line-down"
-	case "g":
+	case "g", "home":
 		return "start"
-	case "G":
+	case "G", "end":
 		return "end"
 	}
 	return ""
@@ -420,7 +462,7 @@ func tspTeaKey(k tern.Key) (tea.KeyMsg, bool) {
 // watchGen changes on every transcript switch/reconnect, not just when an
 // agent ID changes; delayed A->B->A events must not edit or send a new draft.
 func tspComposerKey(m Model) string { return fmt.Sprintf("composer-%d", m.watchGen) }
-func tspComposerID(m Model) string  { return "dock.rail.body.compose." + tspComposerKey(m) }
+func tspComposerID(m Model) string  { return "dock.compose.line." + tspComposerKey(m) }
 func tspCanEdit(m Model) bool       { return m.current() != nil && m.selSub == nil && m.overlay == ovNone }
 
 func tspUTF16Len(s string) int {
@@ -532,4 +574,31 @@ func tspSend(m Model, e *tern.Send) (Model, tea.Cmd) {
 	}
 	m.focus = focusInput
 	return tspKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+}
+
+// Only the selected actual agent drives Tern's agent indicator. Never
+// claim another background Paseo agent's status for this pane.
+func (r *tspRuntime) reportSelected(m Model) {
+	if m.prefs.Behavior.TerminalTitle {
+		title := m.windowTitle()
+		if title != r.reportedTitle {
+			r.reportedTitle = title
+			_, _ = os.Stdout.WriteString("\x1b]2;" + titleSafe(title, 110) + "\x07")
+		}
+	}
+	state := "idle"
+	if a := m.current(); a != nil && m.connected {
+		switch {
+		case len(m.perms[a.ID]) > 0:
+			state = "blocked"
+		case a.Status == "running" || a.Status == "working":
+			state = "working"
+		case a.Status == "error" || a.Status == "failed":
+			state = "error"
+		}
+	}
+	if state != r.reportedStatus {
+		r.reportedStatus = state
+		_, _ = os.Stdout.WriteString("\x1b]7501;state=" + state + ":app=paseo-tui\x1b\\")
+	}
 }

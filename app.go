@@ -45,6 +45,7 @@ const (
 	ovUsage
 	ovPrefs
 	ovLocalRestart
+	ovNativeContext
 )
 
 // ---------- messages ----------
@@ -1563,6 +1564,11 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.overlay, m.conf = ovNone, nil
 		}
 		return m, nil
+	case ovNativeContext:
+		if k.String() == "esc" || k.String() == "d" || k.String() == "q" {
+			m.overlay = ovNone
+		}
+		return m, nil
 	case ovSettings:
 		return m, m.settingsKey(k)
 	case ovMenu:
@@ -1892,6 +1898,10 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatus("Nothing to resize here", true)
 		}
 	case "d":
+		if m.tspNative && a != nil {
+			m.overlay = ovNativeContext
+			return m, nil
+		}
 		m.state.ShowDetails = !m.state.ShowDetails
 		saveState(m.hostKey, m.state)
 		m.layout()
@@ -1899,6 +1909,9 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatus("Window too narrow for the details panel", true)
 		}
 	case "b", "ctrl+b":
+		if m.tspNative {
+			return m.openNativeSwitch()
+		}
 		m.state.HideSidebar = !m.state.HideSidebar
 		saveState(m.hostKey, m.state)
 		m.layout()

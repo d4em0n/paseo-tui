@@ -16,14 +16,15 @@ import (
 // Palette is the floating quick switcher (p / ctrl+p), modelled on the desktop's
 // command center: workspaces (searching the agents inside them) and actions.
 type Palette struct {
-	input   textinput.Model
-	ws      []paletteWS
-	actions []paletteAction
-	rows    []paletteRow
-	sel     int
-	width   int
-	height  int
-	total   int
+	input       textinput.Model
+	ws          []paletteWS
+	actions     []paletteAction
+	rows        []paletteRow
+	sel         int
+	width       int
+	height      int
+	total       int
+	nativeChats bool // focused native switcher (the ANSI command palette is unchanged)
 }
 
 type paletteWS struct {
@@ -102,6 +103,9 @@ func NewPalette(m *Model) *Palette {
 	sidebar := "Hide sidebar"
 	if m.state.HideSidebar {
 		sidebar = "Show sidebar"
+	}
+	if m.tspNative {
+		sidebar = "Switch workspace or chat"
 	}
 	group := "Group sidebar by status"
 	if m.state.GroupByStatus {
@@ -207,6 +211,10 @@ func (p *Palette) Update(k tea.KeyMsg) (bool, *palettePick, tea.Cmd) {
 }
 
 func (p *Palette) filter() {
+	if p.nativeChats {
+		p.filterNativeChats()
+		return
+	}
 	q := strings.ToLower(strings.TrimSpace(p.input.Value()))
 	p.rows = p.rows[:0]
 

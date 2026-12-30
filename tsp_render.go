@@ -67,26 +67,28 @@ func tspButton(c tern.Caps, key, label, action string, disabled bool) tern.Eleme
 	}
 	return tspNode("button", key, map[string]any{"text": tspClean(label, 1024), "actions": map[string]any{"click": action}, "disabled": disabled, "variant": variant})
 }
+
+// Native icon/chip controls delegate all mutations to the existing Model.
+func tspChip(c tern.Caps, key, label, icon, title, action, part string, disabled bool) tern.Element {
+	if !c.HasKind("button") {
+		return tspText(key, label)
+	}
+	props := map[string]any{"text": tspClean(label, 256), "icon": icon, "title": title, "aria": title, "actions": map[string]any{"click": action}, "disabled": disabled, "variant": "quiet", "size": "sm", "role": "paseo.chip"}
+	if part != "" {
+		props["composerPart"] = part
+	}
+	if key == "model" {
+		props["role"] = "paseo.model"
+	}
+	if key == "send" {
+		props["role"] = "paseo.send"
+		props["size"] = "md"
+	}
+	return tspNode("button", key, props)
+}
+
 func tspRoleText(key, text, role, tone string) tern.Element {
 	return tspNode("text", key, map[string]any{"text": tspClean(text, 4096), "role": role, "tone": tone})
-}
-func tspNavButton(c tern.Caps, key, label, action, role string, selected bool) tern.Element {
-	if !c.HasKind("button") {
-		return tspRoleText(key, label, role, "neutral")
-	}
-	return tspNode("button", key, map[string]any{"text": tspClean(label, 256), "actions": map[string]any{"click": action}, "variant": "quiet", "size": "sm", "role": role, "on": selected})
-}
-func tspToneForStatus(status string) string {
-	switch strings.ToLower(status) {
-	case "running", "working", "in_progress":
-		return "accent"
-	case "needs_input", "attention", "waiting":
-		return "warning"
-	case "failed", "error", "cancelled", "canceled":
-		return "error"
-	default:
-		return "muted"
-	}
 }
 func tspLabel(key, s string) tern.Element {
 	return tspNode("text", key, map[string]any{"text": tspClean(s, 1024), "tone": "accent"})
@@ -106,13 +108,6 @@ func tspScroll(c tern.Caps, key string, kids ...tern.Element) tern.Element {
 // source visible, while retaining fenced Mermaid/code blocks as native Markdown.
 var tspMDRef = regexp.MustCompile(`^\s*\[[^]]+\]:`)
 var tspMDLink = regexp.MustCompile(`\[([^]\n]+)\]\(([^)\n]+)\)`)
-
-func tspTranscript(m Model, c tern.Caps, kids ...tern.Element) tern.Element {
-	if !c.HasKind("scroll") {
-		return tspCol(tspTranscriptKey(m), kids...)
-	}
-	return tspNode("scroll", tspTranscriptKey(m), map[string]any{"role": "paseo.transcript", "grow": 1, "shrink": 1, "min": map[string]any{"h": 0}, "max": map[string]any{"h": 1}, "gap": "md", "stick": "end", "pinned": m.follow, "report": true, "noun": []string{"message", "messages"}}, kids...)
-}
 
 func tspMarkdown(s string, ctx linkContext) string {
 	s = tspClean(s, 65536)
@@ -221,14 +216,14 @@ func tspEntryBuild(c tern.Caps, e *Entry, key string, ctx linkContext, stream bo
 	switch e.Kind {
 	case "user":
 		if c.HasKind("message") {
-			return tspNode("message", key, map[string]any{"side": "end", "variant": "bubble", "tone": "neutral", "chatPart": "prompt", "role": "paseo.prompt"}, tspMD(c, "body", e.Text, ctx, false))
+			return tspNode("message", key, map[string]any{"side": "end", "variant": "bubble", "tone": "neutral", "chatPart": "prompt", "role": "omp.user"}, tspMD(c, "body", e.Text, ctx, false))
 		}
 		if c.HasKind("card") {
-			return tspNode("card", key, map[string]any{"tone": "neutral", "chatPart": "prompt", "role": "paseo.prompt"}, tspMD(c, "body", e.Text, ctx, false))
+			return tspNode("card", key, map[string]any{"tone": "neutral", "chatPart": "prompt", "role": "omp.user"}, tspMD(c, "body", e.Text, ctx, false))
 		}
 		return tspCol(key, tspLabel("who", "You"), tspMD(c, "body", e.Text, ctx, false))
 	case "assistant":
-		return tspNode("col", key, map[string]any{"chatPart": "reply", "role": "paseo.reply"}, tspMD(c, "body", e.Text, ctx, stream))
+		return tspNode("col", key, map[string]any{"chatPart": "reply", "role": "omp.assistant"}, tspMD(c, "body", e.Text, ctx, stream))
 	case "reasoning":
 		if c.HasKind("section") {
 			return tspNode("col", key, map[string]any{"chatPart": "reply", "role": "paseo.thought"}, tspNode("section", "thought", map[string]any{"head": "Thinking", "chatPart": "thought", "collapsible": true, "collapsed": true, "live": stream}, tspMD(c, "body", e.Text, ctx, stream)))
@@ -300,12 +295,12 @@ func tspEntryBuild(c tern.Caps, e *Entry, key string, ctx linkContext, stream bo
 				name = "Tool"
 			}
 			frame := "inline"
-			props := map[string]any{"name": strings.ToLower(name), "title": name, "target": richTarget, "targetKind": kind, "status": status, "frame": frame, "collapsible": len(kids) > 0, "collapsed": true, "chatPart": "reply", "role": "paseo.tool"}
+			props := map[string]any{"name": strings.ToLower(name), "title": name, "target": richTarget, "targetKind": kind, "status": status, "frame": frame, "collapsible": len(kids) > 0, "collapsed": true, "role": "paseo.tool"}
 			// Completed work stays compact. Native diff remains one click
 			// away; the header gives actual additions/deletions immediately.
 			if d.UnifiedDiff != "" {
 				plus, minus := tspDiffCounts(d.UnifiedDiff)
-				props["meta"] = []any{[]map[string]any{{"t": fmt.Sprintf("+%d", plus), "s": "ins"}, {"t": " "}, {"t": fmt.Sprintf("−%d", minus), "s": "del"}}}
+				props["meta"] = []string{fmt.Sprintf("+%d −%d", plus, minus)} // native work-fold parser recognizes plain +N −N metadata
 			}
 			if status == "error" {
 				props["frame"] = "card"
@@ -328,49 +323,6 @@ func tspEntryBuild(c tern.Caps, e *Entry, key string, ctx linkContext, stream bo
 		return tspText(key, e.Text)
 	}
 }
-func tspSidebar(m Model, c tern.Caps) tern.Element {
-	heading := tspNode("row", "navhead", map[string]any{"gap": "xs", "align": "center"},
-		tspRoleText("heading", "Workspaces", "paseo.sidebar-title", "muted"),
-		tspNode("col", "space", map[string]any{"grow": 1}),
-		tspNavButton(c, "search", "Search", "paseo-search", "paseo.quiet", false),
-	)
-	var kids []tern.Element
-	for i, r := range m.rows {
-		key := fmt.Sprintf("r%d-%s", i, tspID(r.key))
-		switch r.kind {
-		case rowProject:
-			prefix := "▾ "
-			if m.state != nil && m.state.Collapsed[r.key] {
-				prefix = "▸ "
-			}
-			kids = append(kids, tspNavButton(c, key, prefix+r.label, "paseo-project="+tspID(r.key), "paseo.project", false))
-		case rowWorkspace:
-			if r.ws == nil {
-				continue
-			}
-			selected := r.key == m.selWS
-			label := r.ws.ws.DisplayName()
-			status := ""
-			switch r.ws.bucket {
-			case bRunning:
-				status = " · working"
-			case bNeedsInput:
-				status = " · review"
-			case bFailed:
-				status = " · failed"
-			}
-			kids = append(kids, tspNavButton(c, key, label+status, "paseo-ws="+tspID(r.key), "paseo.workspace", selected))
-		case rowSection:
-			kids = append(kids, tspRoleText(key, r.label, "paseo.sidebar-title", "muted"))
-		default:
-			if r.label != "" {
-				kids = append(kids, tspRoleText(key, r.label, "paseo.sidebar-title", "muted"))
-			}
-		}
-	}
-	list := tspNode("scroll", "list", map[string]any{"role": "paseo.scroll", "grow": 1, "shrink": 1, "min": map[string]any{"h": 0}, "max": map[string]any{"h": 1}, "gap": "xs"}, kids...)
-	return tspNode("col", "sidebar", map[string]any{"role": "paseo.sidebar", "basis": 0.21, "shrink": 0, "max": map[string]any{"w": "28ch", "h": 1}, "gap": "sm", "min": map[string]any{"w": "18ch", "h": 0}}, heading, list)
-}
 
 // Pairing URLs can contain authentication material. Display only their host.
 func tspHostLabel(s string) string {
@@ -388,199 +340,148 @@ func tspHostLabel(s string) string {
 }
 
 func tspChatToken(m Model) string { return fmt.Sprintf("%d:%s", m.watchGen, m.currentKey()) }
-func tspView(m Model, c tern.Caps) tern.View {
+
+// Entries live directly in the native chat's main region; this lets Tern
+// apply its Reader/Spine/Console themes, work folding and own scrollback.
+func tspEntryKey(m Model, e *Entry, i int) string {
+	key := fmt.Sprintf("entry-%d-%d", e.sourceStart, i)
+	if e.sourceStart > 0 || e.sourceEnd > 0 {
+		key = fmt.Sprintf("entry-%d", e.sourceStart)
+	} else if e.Tool != nil && e.Tool.CallID != "" {
+		key = "tool-" + tspID(e.Tool.CallID)
+	} else if e.MessageID != "" {
+		key = e.Kind + "-" + tspID(e.MessageID)
+	}
+	return fmt.Sprintf("g%d-%s", m.watchGen, key)
+}
+
+func tspRows(m Model, c tern.Caps) []tern.Element {
 	a := m.current()
 	ctx := linkContext{files: m.fileLinks, tern: true}
 	if a != nil {
 		ctx.cwd = a.Cwd
 	}
-	showSide := (m.state == nil || !m.state.HideSidebar) && m.width >= 100
-	title := "Paseo"
-	if v := m.wsViews[m.selWS]; v != nil {
-		title = v.ws.ProjectName() + " / " + v.ws.DisplayName()
-	}
-	tabItems := m.tabs()
-	if a != nil && len(tabItems) <= 1 && a.Name != "" {
-		// The workspace title already often equals the chat name.
-		if v := m.wsViews[m.selWS]; v != nil && a.Name != v.ws.DisplayName() {
-			title = v.ws.ProjectName() + " / " + a.Name
-		}
-	}
-	var controls []tern.Element
-	if !showSide {
-		controls = append(controls, tspNavButton(c, "sidebar", "Workspaces", "paseo-search", "paseo.quiet", false))
-	}
-	controls = append(controls, tspRoleText("title", title, "paseo.heading", "neutral"), tspNode("col", "spacer", map[string]any{"grow": 1}))
-	if m.width >= 100 {
-		toggle := "Show list"
-		if showSide {
-			toggle = "Hide list"
-		}
-		controls = append(controls, tspNavButton(c, "toggle", toggle, "paseo-sidebar", "paseo.quiet", false))
-	}
-	// Existing new chat action remains available without a separate sidebar menu.
-	newChat := tspNavButton(c, "new", "＋ Chat", "paseo-new", "paseo.quiet", false).Node()
-	newChat.Props["disabled"] = !m.connected
-	controls = append(controls, newChat)
-	header := tspNode("row", "header", map[string]any{"role": "paseo.header", "gap": "sm", "align": "center", "wrap": true}, controls...)
-	var tabs []tern.Element
-	if len(tabItems) > 1 {
-		for _, t := range tabItems {
-			label := t.key()
-			if ag := m.agentByID(t.agentID); ag != nil {
-				label = agentLabel(*ag)
-			}
-			if t.sub != nil {
-				label = "Subagent " + t.sub.SubID
-			}
-			tabs = append(tabs, tspNavButton(c, tspID(t.key()), label, "paseo-tab="+tspID(t.key()), "paseo.tab", t.key() == m.currentKey()))
-		}
-	}
-	tabbar := tspNode("row", "tabs", map[string]any{"role": "paseo.tabs", "gap": "xs", "wrap": true}, tabs...)
 	rows := []tern.Element{}
 	if m.historyHasOlder || m.historyOlderLoading {
-		rows = append(rows, tspButton(c, "older", "Load older messages", "paseo-older="+tspID(tspChatToken(m)), m.historyOlderLoading))
+		rows = append(rows, tspNode("row", "older", map[string]any{"align": "center", "role": "paseo.older", "gap": "sm"}, tspChip(c, "load", "Load earlier messages", "history", "Load earlier messages", "paseo-older="+tspID(tspChatToken(m)), "", m.historyOlderLoading)))
 	}
 	if m.historyError != "" {
-		rows = append(rows, tspText("history-error", m.historyError))
+		rows = append(rows, tspRoleText("history-error", m.historyError, "paseo.notice", "error"))
 	}
 	if m.timeline != nil {
-		var work []tern.Element
-		firstWorkKey := ""
-		actionCount := 0
-		flushWork := func() {
-			if len(work) == 0 {
-				return
-			}
-			if len(work) > 1 && c.HasKind("section") {
-				label := fmt.Sprintf("Work · %d actions", actionCount)
-				if actionCount == 0 {
-					label = "Thinking"
-				}
-				rows = append(rows, tspNode("section", "work-"+firstWorkKey, map[string]any{"head": label, "role": "paseo.work", "collapsible": true, "collapsed": false}, work...))
-			} else {
-				rows = append(rows, work...)
-			}
-			work = nil
-			firstWorkKey = ""
-			actionCount = 0
-		}
 		for i, e := range m.timeline.Entries {
 			if e == nil {
 				continue
 			}
-			key := fmt.Sprintf("entry-%d-%d", e.sourceStart, i)
-			if e.sourceStart > 0 || e.sourceEnd > 0 {
-				key = fmt.Sprintf("entry-%d", e.sourceStart)
-			} else if e.Tool != nil && e.Tool.CallID != "" {
-				key = "tool-" + tspID(e.Tool.CallID)
-			} else if e.MessageID != "" {
-				key = e.Kind + "-" + tspID(e.MessageID)
-			}
-			node := tspEntry(c, e, key, ctx, a != nil && a.Status == "running" && i == len(m.timeline.Entries)-1)
-			if e.Kind == "reasoning" || e.Kind == "tool" {
-				if firstWorkKey == "" {
-					firstWorkKey = key
-				}
-				work = append(work, node)
-				if e.Kind == "tool" {
-					actionCount++
-				}
-			} else {
-				flushWork()
-				rows = append(rows, node)
-			}
+			rows = append(rows, tspEntry(c, e, tspEntryKey(m, e, i), ctx, a != nil && a.Status == "running" && i == len(m.timeline.Entries)-1))
 		}
-		flushWork()
 	}
 	if len(rows) == 0 {
-		msg := "Select a workspace to begin"
+		title, detail := "Paseo", "Pick a workspace or start a new chat."
 		if a != nil {
-			msg = "No messages yet"
+			title, detail = agentLabel(*a), "Your conversation starts here."
 		}
 		if m.historyRefreshing {
-			msg = "Loading conversation…"
+			detail = "Loading conversation…"
 		}
-		rows = append(rows, tspText("empty", msg))
+		rows = append(rows, tspNode("col", "welcome", map[string]any{"chatPart": "welcome", "role": "paseo.welcome", "gap": "sm"}, tspNode("text", "title", map[string]any{"text": tspClean(title, 256), "role": "paseo.welcome-title"}), tspRoleText("detail", detail, "paseo.welcome-copy", "muted"), tspChip(c, "choose", "Choose a chat", "folder", "Choose workspace or chat (b)", "paseo-switch", "", false)))
 	}
-	body := tspNode("col", "conversation", map[string]any{"role": "paseo.conversation", "grow": 1, "shrink": 1, "gap": "sm", "min": map[string]any{"h": 0, "w": 0}, "max": map[string]any{"h": 1}}, header, tabbar, tspTranscript(m, c, rows...))
-	layout := []tern.Element{body}
-	if showSide {
-		layout = append([]tern.Element{tspSidebar(m, c)}, layout...)
-	}
-	main := tspNode("row", "layout", map[string]any{"role": "paseo.layout", "align": "stretch", "gap": "md", "grow": 1, "basis": 1, "shrink": 1, "min": map[string]any{"h": 0}, "max": map[string]any{"h": 1}}, layout...)
+	return rows
+}
+
+func tspView(m Model, c tern.Caps) tern.View {
+	a := m.current()
 	dock := []tern.Element{}
-	if m.status != "" && (m.isErr || time.Since(m.statusT) < 8*time.Second) {
+	identity := tspID(tspChatToken(m))
+	// Status belongs outside the composer; don't repeat a successful
+	// attachment as a full sentence over its visible thumbnail.
+	if m.status != "" && (m.isErr || time.Since(m.statusT) < 8*time.Second) && !strings.HasPrefix(m.status, "Attached ") && m.status != "Sending…" {
 		tone := "muted"
 		if m.isErr {
 			tone = "error"
 		}
-		dock = append(dock, tspRoleText("status", m.status, "paseo.dock-status", tone))
+		dock = append(dock, tspRoleText("status", m.status, "paseo.status-note", tone))
 	}
 	if a != nil && len(m.perms[a.ID]) > 0 {
-		dock = append(dock, tspButton(c, "review", "Review pending request", "paseo-review="+tspID(tspChatToken(m)), false))
+		dock = append(dock, tspNode("row", "pending", map[string]any{"role": "paseo.pending", "align": "center", "gap": "sm"}, tspRoleText("note", "Your agent needs permission", "paseo.meta", "warning"), tspNode("col", "fill", map[string]any{"grow": 1}), tspButton(c, "review", "Review request", "paseo-review="+identity, false)))
 	}
+	children := []tern.Element{}
 	var attachments []tern.Element
 	for i, f := range m.attachments {
-		file := tspText("file", filepath.Base(f))
+		// Separate chat generation in the id; stale remove clicks cannot
+		// dismiss an attachment in a newly selected conversation.
+		k := fmt.Sprintf("att-%d-%s", i, tspID(tspChatToken(m)+":"+f))
 		if c.HasKind("attachment") {
-			props := map[string]any{"name": tspClean(filepath.Base(f), 1024), "path": f, "variant": "pill"}
+			props := map[string]any{"name": tspClean(filepath.Base(f), 1024), "path": f, "variant": "pill", "removable": true, "role": "paseo.attachment"}
 			if blob := m.tspAttachmentBlobs[f]; blob != "" {
 				props["blob"] = blob
 				props["variant"] = "chip"
 			}
-			file = tspNode("attachment", "file", props)
+			attachments = append(attachments, tspNode("attachment", k, props))
+		} else {
+			attachments = append(attachments, tspChip(c, k, filepath.Base(f), "x", "Remove attachment", "paseo-remove="+tspID(f), "", false))
 		}
-		attachments = append(attachments, tspNode("col", fmt.Sprint("attach-", i), map[string]any{"gap": "xs"}, file, tspNavButton(c, "remove", "Remove", "paseo-remove="+tspID(f), "paseo.quiet", false)))
 	}
 	if len(attachments) > 0 {
-		dock = append(dock, tspNode("row", "attachments", map[string]any{"role": "paseo.attachments", "composerPart": "attachments", "gap": "sm", "wrap": true, "align": "start"}, attachments...))
+		children = append(children, tspNode("row", "attachments", map[string]any{"composerPart": "attachments", "gap": "sm", "wrap": true, "align": "start"}, attachments...))
 	}
 	sendable := a != nil && m.selSub == nil && m.connected && m.br != nil && m.overlay == ovNone
-	if c.HasKind("editor") {
-		dock = append(dock, tspNode("editor", tspComposerKey(m), map[string]any{"text": m.input.Value(), "cursor": tspComposerCursor(m), "role": "paseo.editor", "placeholder": "Ask or steer your agent…", "readonly": a == nil || m.selSub != nil || m.overlay != ovNone, "sendable": sendable, "markdown": true, "variant": "well", "maxLines": 8}))
-	} else {
-		dock = append(dock, tspText("composer", m.input.Value()))
-	}
-	identity := tspID(tspChatToken(m))
-	status := "Not connected · " + tspHostLabel(m.cfg.HostLabel)
-	tone := "warning"
-	if m.connected {
-		status = "Connected"
-		tone = "muted"
-		if a != nil {
-			status = a.Status
-			tone = tspToneForStatus(status)
-		}
-	}
-	meta := []tern.Element{}
+	prompt := "Choose a chat to begin…"
 	if a != nil {
-		if a.Provider != "" {
-			meta = append(meta, tspNode("text", "model", map[string]any{"text": tspClean(a.Provider, 256), "composerPart": "model", "tone": "muted", "role": "paseo.meta"}))
-		}
-		if a.Thinking != "" && a.Thinking != "none" {
-			meta = append(meta, tspNode("text", "effort", map[string]any{"text": tspClean(a.Thinking, 64), "composerPart": "effort", "tone": "muted", "role": "paseo.meta"}))
-		}
-		if u := a.Snap.LastUsage; u != nil && u.ContextWindowMaxTokens > 0 {
-			meta = append(meta, tspNode("text", "usage", map[string]any{"text": fmt.Sprintf("ctx %d%%", u.ContextWindowUsed*100/u.ContextWindowMaxTokens), "composerPart": "usage", "tone": "muted", "role": "paseo.meta"}))
-		}
+		prompt = "Ask anything, or steer your agent…"
 	}
-	meta = append(meta, tspRoleText("state", status, "paseo.meta", tone), tspNode("col", "fill", map[string]any{"grow": 1}))
-	if a != nil && (a.Status == "running" || a.Status == "working") {
-		meta = append(meta, tspButton(c, "stop", "Stop", "paseo-stop="+identity, !sendable))
+	if c.HasKind("editor") {
+		children = append(children, tspNode("row", "line", map[string]any{"role": "omp.composer.line", "align": "start"}, tspNode("editor", tspComposerKey(m), map[string]any{"text": m.input.Value(), "cursor": tspComposerCursor(m), "grow": 1, "placeholder": prompt, "readonly": a == nil || m.selSub != nil || m.overlay != ovNone, "sendable": sendable, "maxLines": 8, "role": "paseo.editor"})))
+	} else {
+		children = append(children, tspText("composer", m.input.Value()))
 	}
-	meta = append(meta, tspButton(c, "queue", "Queue", "paseo-queue="+identity, !sendable || (strings.TrimSpace(m.input.Value()) == "" && len(m.attachments) == 0)), tspButton(c, "send", "Send ↵", "paseo-send="+identity, !sendable || (strings.TrimSpace(m.input.Value()) == "" && len(m.attachments) == 0)))
-	dock = append(dock, tspNode("row", "actions", map[string]any{"role": "paseo.composer-bar", "composerPart": "bar", "gap": "sm", "align": "center", "wrap": true}, meta...))
-	compose := tspNode("col", "compose", map[string]any{"role": "paseo.composer", "composerPart": "composer", "markdown": true, "foldUnfocused": false, "gap": "xs"}, dock...)
-	railKids := []tern.Element{}
-	if showSide && c.HasKind("spacer") {
-		// Same basis/bounds as the real sidebar above: the composer follows
-		// the conversation's center rather than the whole terminal pane.
-		railKids = append(railKids, tspNode("spacer", "navspace", map[string]any{"basis": 0.21, "shrink": 0, "min": map[string]any{"w": "18ch"}, "max": map[string]any{"w": "28ch"}}))
+	// Native chat composer — the terminal supplies the elevated rounded
+	// container, fold behavior, responsive model slot and theme styling.
+	var bar []tern.Element
+	bar = append(bar, tspChip(c, "new", "", "plus", "New chat (n)", "paseo-new", "extras", !m.connected))
+	if a != nil {
+		model := a.Provider
+		if parts := strings.SplitN(model, "/", 2); len(parts) == 2 {
+			model = parts[1]
+		}
+		if model == "" {
+			model = "Agent"
+		}
+		if a.Thinking != "" && a.Thinking != "none" && a.Thinking != "auto" {
+			model += " · " + a.Thinking
+		}
+		bar = append(bar, tspChip(c, "model", model, "brain", "Model and effort (m)", "paseo-settings="+identity, "model", !sendable))
 	}
-	railKids = append(railKids, tspNode("col", "body", map[string]any{"role": "paseo.dock-body", "grow": 1, "shrink": 1, "min": map[string]any{"w": 0}}, compose))
-	rail := tspNode("row", "rail", map[string]any{"role": "paseo.dock-rail", "gap": "md", "align": "start"}, railKids...)
-	view := tern.View{Main: tern.Nodes([]tern.Element{main}), Dock: tern.Nodes([]tern.Element{rail})}
+	workspace := "Choose chat"
+	if v := m.wsViews[m.selWS]; v != nil {
+		workspace = v.ws.DisplayName()
+	}
+	if a != nil && a.Name != "" && a.Name != workspace {
+		workspace = a.Name
+	}
+	bar = append(bar, tspChip(c, "workspace", workspace, "folder", "Switch workspace or chat (b)", "paseo-switch", "extras", false))
+	bar = append(bar, tspNode("text", "fill", map[string]any{"text": "", "grow": 1}))
+	if a != nil && a.Snap.LastUsage != nil && a.Snap.LastUsage.ContextWindowMaxTokens > 0 {
+		u := a.Snap.LastUsage
+		bar = append(bar, tspChip(c, "context", fmt.Sprintf("%d%%", u.ContextWindowUsed*100/u.ContextWindowMaxTokens), "gauge", "Context and usage", "paseo-context="+identity, "usage", false))
+	}
+	if !m.connected {
+		bar = append(bar, tspNode("text", "connection", map[string]any{"text": "Offline", "role": "paseo.meta", "tone": "warning", "title": "Disconnected from " + tspHostLabel(m.cfg.HostLabel)}))
+	}
+	hasDraft := strings.TrimSpace(m.input.Value()) != "" || len(m.attachments) > 0
+	working := a != nil && (a.Status == "running" || a.Status == "working")
+	if working {
+		bar = append(bar, tspChip(c, "stop", "", "stop", "Stop turn (s)", "paseo-stop="+identity, "extras", !sendable))
+	}
+	// Queue stays available by click and Ctrl+G, but does not compete
+	// visually with the primary action when there's no draft.
+	if hasDraft {
+		bar = append(bar, tspChip(c, "queue", "", "clock", "Queue without interrupting (Ctrl+G)", "paseo-queue="+identity, "extras", !sendable))
+	}
+	bar = append(bar, tspChip(c, "send", "", "arrow-up", "Send or steer (Enter)", "paseo-send="+identity, "", !sendable || !hasDraft))
+	children = append(children, tspNode("row", "bar", map[string]any{"role": "omp.composer.bar", "composerPart": "bar", "hostChips": []string{}, "align": "center", "gap": "xs"}, bar...))
+	dock = append(dock, tspNode("col", "compose", map[string]any{"role": "omp.editor", "composerPart": "composer", "markdown": true, "foldUnfocused": false}, children...))
+	view := tern.View{Main: tern.Nodes(tspRows(m, c)), Dock: tern.Nodes(dock)}
 	if m.overlay != ovNone {
 		view.Layer = tern.Nodes([]tern.Element{tspOverlay(m, c)})
 	}
@@ -610,33 +511,26 @@ func tspOverlay(m Model, c tern.Caps) tern.Element {
 			kids = append(kids, tspText("question", m.conf.text), tspButton(c, "yes", "Confirm / allow", "paseo-modal=y:"+tspModalToken(m), false), tspButton(c, "no", "Deny / cancel", "paseo-modal=n:"+tspModalToken(m), false))
 		}
 	case ovPalette:
-		title = "Workspaces & commands"
+		if c.HasKind("picker") && m.palette != nil {
+			return tspPalettePicker(m)
+		}
+		title = "Choose a chat or command"
 		if p := m.palette; p != nil {
 			kids = append(kids, tspText("query", "Search: "+p.input.Value()+"▏"))
 			for i, r := range p.rows {
 				if i > 100 {
 					break
 				}
-				label := r.header
-				switch {
-				case r.action != nil:
-					label = r.action.title
-				case r.ws != nil:
-					label = r.ws.title
-					if r.agent != nil {
-						label += " / " + r.agent.title
-					}
+				if r.header != "" {
+					kids = append(kids, tspLabel(fmt.Sprint(i), r.header))
+					continue
 				}
-				if i == p.sel {
-					label = "● " + label
-				}
-				if r.ws != nil || r.action != nil {
-					kids = append(kids, tspButton(c, fmt.Sprint(i), label, fmt.Sprintf("paseo-palette=%d", i), false))
-				} else {
-					kids = append(kids, tspLabel(fmt.Sprint(i), label))
-				}
+				label, _, _ := tspPaletteRow(r)
+				kids = append(kids, tspButton(c, fmt.Sprint(i), label, fmt.Sprintf("paseo-palette=%d", i), false))
 			}
 		}
+	case ovNativeContext:
+		return tspContextOverlay(m, c)
 	case ovLocalRestart:
 		title = "Update installed"
 		label := "a new build"
@@ -661,6 +555,9 @@ func tspOverlay(m Model, c tern.Caps) tern.Element {
 			kids = append(kids, tspText("body", m.subList.View(m)))
 		}
 	case ovSettings:
+		if c.HasKind("picker") && m.settings != nil {
+			return tspSettingsPicker(m)
+		}
 		title = "Agent settings"
 		kids = append(kids, tspText("body", m.settingsView()))
 	case ovMenu:
@@ -685,17 +582,34 @@ func tspOverlay(m Model, c tern.Caps) tern.Element {
 		title = "Terminal tools"
 		kids = append(kids, tspText("body", "Use the terminal interface for this action."))
 	}
+	if c.HasKind("overlay") {
+		n := tspNode("overlay", key, map[string]any{"modal": true, "size": "md", "head": title}, tspScroll(c, "content", kids...)).Node()
+		n.Slots = map[string]tern.Element{"end": tspChip(c, "dismiss", "", "x", "Close (Esc)", "paseo-modal=esc", "", false)}
+		return n
+	}
 	kids = append([]tern.Element{tspLabel("heading", title)}, kids...)
 	kids = append(kids, tspButton(c, "dismiss", "Close · Esc", "paseo-modal=esc", false))
-	if c.HasKind("overlay") {
-		return tspNode("overlay", key, map[string]any{"modal": true, "size": "lg"}, tspScroll(c, "content", kids...))
-	}
 	return tspCol(key, kids...)
 }
 func tspViewEvent(m Model, ev tern.Event) (Model, tea.Cmd, bool) {
+	if n, cmd, ok := tspSettingsPickerEvent(m, ev); ok {
+		return n, cmd, true
+	}
+	if n, cmd, ok := tspPickerEvent(m, ev); ok {
+		return n, cmd, true
+	}
 	a, ok := ev.(*tern.Action)
 	if !ok {
 		return m, nil, false
+	}
+	if a.Act == "remove" && m.overlay == ovNone {
+		for i, path := range m.attachments {
+			if a.ID == fmt.Sprintf("dock.compose.attachments.att-%d-%s", i, tspID(tspChatToken(m)+":"+path)) {
+				m.attachments = append(m.attachments[:i:i], m.attachments[i+1:]...)
+				return m, nil, true
+			}
+		}
+		return m, nil, true
 	}
 	if !strings.HasPrefix(a.Act, "paseo-") {
 		return m, nil, false
@@ -744,10 +658,26 @@ func tspViewEvent(m Model, ev tern.Event) (Model, tea.Cmd, bool) {
 		switch a.Act {
 		case "paseo-search":
 			return key(tea.KeyMsg{Type: tea.KeyCtrlP})
+		case "paseo-switch":
+			n, c := m.openNativeSwitch()
+			return n.(Model), c, true
 		case "paseo-sidebar":
 			m.focus = focusList
 			m.input.Blur()
 			return runes("b")
+		case "paseo-settings":
+			if value != tspChatToken(m) {
+				return m, nil, true
+			}
+			m.focus = focusList
+			m.input.Blur()
+			return runes("m")
+		case "paseo-context":
+			if value != tspChatToken(m) || m.current() == nil {
+				return m, nil, true
+			}
+			m.overlay = ovNativeContext
+			return m, nil, true
 		case "paseo-new":
 			m.focus = focusList
 			m.input.Blur()

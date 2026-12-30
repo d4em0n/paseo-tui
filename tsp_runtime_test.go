@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
-	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -207,24 +206,12 @@ func TestTSPPasteImageBytesAndThumbnail(t *testing.T) {
 	}
 }
 
-func TestTSPScrollReportGeneration(t *testing.T) {
+func TestTSPInlineNodeIdentityGeneration(t *testing.T) {
 	m := tspTestModel(t)
-	m.follow = true
-	raw := func(id string, top int) []byte {
-		return []byte(fmt.Sprintf(`{"ev":"scroll","id":%q,"value":{"top":%d,"view":{"h":500},"content":{"h":1200}}}`, id, top))
-	}
-	id := tspTranscriptID(m)
-	tspScrollReport(&m, raw(id, 100))
-	if m.follow {
-		t.Fatal("native user scroll did not unpin")
-	}
-	tspScrollReport(&m, raw(id, 701))
-	if !m.follow {
-		t.Fatal("native bottom did not pin")
-	}
+	m.timeline.Entries = []*Entry{{Kind: "assistant", Text: "a", sourceStart: 1, sourceEnd: 2}}
+	first := tspLastChatNode(m)
 	m.watchGen++
-	tspScrollReport(&m, raw(id, 0))
-	if !m.follow {
-		t.Fatal("prior visit changed follow state")
+	if first == tspLastChatNode(m) || first == "" {
+		t.Fatal("native history keys crossed chat generations")
 	}
 }
