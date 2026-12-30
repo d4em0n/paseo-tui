@@ -1,7 +1,7 @@
 schema = 1
 id = "paseo-tui-glimpse"
 name = "Paseo TUI file glimpses"
-version = "0.1.0"
+version = "0.1.1"
 description = "Open file links from Paseo TUI in Tern's temporary file overlay."
 icon = "file"
 window = "window.lua"

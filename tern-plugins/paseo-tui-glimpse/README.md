@@ -11,11 +11,18 @@ git clone --depth 1 --branch fix/large-session-reliability https://github.com/d4
 tern plugin install .\paseo-tui-glimpse-src\tern-plugins\paseo-tui-glimpse
 ```
 
+For an existing installation of 0.1.0, update the source and replace the plugin:
+
+```powershell
+git -C .\paseo-tui-glimpse-src pull --ff-only
+tern plugin install .\paseo-tui-glimpse-src\tern-plugins\paseo-tui-glimpse --force
+```
+
 Tern loads this plugin on the viewer; it applies to remote panes in that viewer too. No change to the remote Paseo daemon is needed. If the plugin is not loaded, use Tern's Reload Plugins command. Do not change the Program links security setting.
 
 To remove it: `tern plugin remove paseo-tui-glimpse`.
 
-The plugin routes only explicit file links whose exact originating pane is positively identified as running `paseo-tui`; unrecognized command wrappers and ambiguous filenames safely keep native handling. It does not read files, run commands, use the network, or change the focused pane. Tern performs file opening on the originating pane's host. File references with line/range suffixes are passed through; exact line positioning in the glimpse requires testing against the installed Tern viewer.
+The plugin routes only explicit file links whose exact originating pane is positively identified as running `paseo-tui`; unrecognized command wrappers and ambiguous filenames safely keep native handling. It does not read files, run commands, use the network, or change the focused pane. Tern performs file opening on the originating pane's host. For positioned file links, Tern parses the line/range first and the plugin changes only the file placement. If its originating TUI pane or host cannot be positively identified, the native open is preserved. Exact native line positioning in the glimpse requires testing against the installed viewer.
 
 ## Regression test
 

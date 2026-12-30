@@ -1,5 +1,6 @@
-local handler
-tern = {route = {link = function(fn) assert(handler == nil); handler = fn end}}
+local handler, open_handler
+tern = {route = {link = function(fn) assert(handler == nil); handler = fn end,
+    open = function(fn) assert(open_handler == nil); open_handler = fn end}}
 dofile("tern-plugins/paseo-tui-glimpse/window.lua")
 
 local count = 0
@@ -20,16 +21,16 @@ local function check(url, expected, pane, mods, clicked, fallback)
     end
     count=count+1
 end
-check("/opt/project/debug/work-shmlock-l3/serial.log:487-592","/opt/project/debug/work-shmlock-l3/serial.log:487-592")
-check("/opt/project/src/a.go:45:3","/opt/project/src/a.go:45:3")
-check("/opt/project/src/a.go#L10-L20","/opt/project/src/a.go#L10-L20")
+check("/opt/project/debug/work-shmlock-l3/serial.log:487-592",nil)
+check("/opt/project/src/a.go:45:3",nil)
+check("/opt/project/src/a.go#L10-L20",nil)
 check("file:///opt/project/a%20b.txt","/opt/project/a b.txt")
 check("file:///opt/project/%E6%B5%8B%E8%AF%95.txt","/opt/project/测试.txt")
 check("file://localhost/opt/project/a.txt","/opt/project/a.txt")
 check("file:///C:/Users/test/My%20File.txt","C:/Users/test/My File.txt")
-check("C:/Users/test/a.txt:12-17","C:/Users/test/a.txt:12-17")
-check("C:\\Users\\test\\a.txt:12-17","C:\\Users\\test\\a.txt:12-17")
-check("/opt/a%20b.txt:12-17","/opt/a b.txt:12-17")
+check("C:/Users/test/a.txt:12-17",nil)
+check("C:\\Users\\test\\a.txt:12-17",nil)
+check("/opt/a%20b.txt:12-17",nil)
 check("/opt/file.txt","/opt/file.txt",{pane=id,kind="terminal",program="/usr/local/bin/paseo-tui"})
 check("/opt/file.txt","/opt/file.txt",{pane=id,kind="terminal",program="powershell",running={line='"C:\\Program Files\\paseo-tui.exe" --host x'}})
 check("/opt/file.txt","/opt/file.txt",nil,nil,nil,true)
@@ -65,4 +66,60 @@ check("/opt/file.txt",nil,{pane=id,kind="terminal",program="paseo-tui",exited=tr
 check("/opt/file.txt",nil,{pane=id,kind="browser",program="paseo-tui"})
 check("/opt/file.txt",nil,default_pane,nil,id+1)
 check("/opt/file.txt",nil,default_pane,nil,id+1,true)
+
+check("file:///opt/a.txt:12:3",nil)
+check("file:///opt/a.txt%3A12%3A3",nil)
+check("/opt/a.txt:12:3",nil)
+check("/opt/a.txt#L12C3-L17C5",nil)
+check("/opt/a.txt",nil,{pane=id,kind="terminal",program="paseo-tui",exited=0})
+local function open_check(req, expected, pane, focused, host, fail_api)
+    local p = pane or default_pane
+    local cx = {session={focused=function() return focused or id end,
+        pane=function(self, n) return n==p.pane and p or nil end},
+        hosts={current=function() return host or {name="dev-linux",state="connected",panes={id}} end}}
+    if fail_api then cx.hosts=nil end
+    local result=open_handler(req,cx)
+    if expected then
+        assert(result and result.path==req.path and result.how=="glimpse"
+            and result.line==nil and result.col==nil, "invalid position routing")
+        -- Match Tern's open_from: only path/how change; native position and host survive.
+        local native = {path=req.path,how=req.how,line=req.line,col=req.col,host=req.host}
+        native.path=result.path; native.how=result.how
+        assert(native.line==req.line and native.col==req.col and native.host==req.host)
+    else
+        assert(result==nil,"unexpected positioned route")
+    end
+    count=count+1
+end
+local req={path="/opt/project/debug/work-shmlock-l3/serial.log",line=487,col=nil,host="dev-linux",how="default",origin="link"}
+open_check(req,true)
+open_check({path="/opt/project/src/a.go",line=45,col=3,host="dev-linux",how="default",origin="link"},true)
+open_check({path="C:/Users/test/a.txt",line=12,col=1,host="dev-linux",how="default",origin="link"},true)
+open_check(req,false,{pane=id,kind="terminal",program="zsh",running={line="echo paseo-tui"}})
+open_check(req,false,nil,id+1)
+open_check(req,false,nil,nil,{name="other-linux",state="connected",panes={id}})
+open_check(req,false,nil,nil,{name="dev-linux",state="connected",panes={id+1}})
+open_check(req,false,nil,nil,{name="dev-linux",state="stalled",panes={id}})
+open_check(req,false,nil,nil,nil,true)
+open_check(req,false,{pane=id,kind="terminal",program="paseo-tui",exited=0})
+for _,origin in ipairs({"palette","files","drop","system","cli","carly"}) do
+    req.origin=origin; open_check(req,false)
+end
+req.origin="link"
+for _,how in ipairs({"beside","below","split","tab","replace","over","preview","glimpse"}) do
+    req.how=how; open_check(req,false)
+end
+req.how="default"
+req.line=nil; open_check(req,false)
+req.line=0; open_check(req,false)
+req.line=-1; open_check(req,false)
+req.line=1.5; open_check(req,false)
+req.line=math.huge; open_check(req,false)
+req.line=487; req.col=0; open_check(req,false)
+req.col=nil
+req.host=""; open_check(req,false)
+req.host="dev-linux"; req.path="relative/file.txt"; open_check(req,false)
+req.path="//network/share/a"; open_check(req,false)
+req.path="/opt/project/evil\nfile"; open_check(req,false)
 print(count.." mocked Tern route assertions passed")
+
