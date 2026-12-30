@@ -44,6 +44,7 @@ const (
 	ovHistory
 	ovUsage
 	ovPrefs
+	ovLocalRestart
 )
 
 // ---------- messages ----------
@@ -55,15 +56,17 @@ type bridgeBatchMsg struct {
 type bridgeClosedMsg struct{ br *Bridge }
 type bridgeRestartMsg struct{}
 type actionDoneMsg struct {
-	what    string
-	err     error
-	agentID string // set when an action produced an agent to select
+	restartTracked bool
+	what           string
+	err            error
+	agentID        string // set when an action produced an agent to select
 }
 type sendDoneMsg struct {
-	agentID, text string
-	images        []string
-	queued        bool
-	err           error
+	restartTracked bool
+	agentID, text  string
+	images         []string
+	queued         bool
+	err            error
 }
 type providersMsg struct {
 	provs []Provider
@@ -91,6 +94,13 @@ type Model struct {
 
 	updateAvail string // a newer release, from the background update check
 	updateHint  string // how to install it for this kind of install
+
+	binaryWatcher    *binaryWatcher
+	localCandidate   *installedBinary
+	dismissedRestart string
+	restartRequest   *restartRequest
+	resumeSelection  *resumeSelection
+	restartGate      *restartGate
 
 	width, height int
 	focus         focus
@@ -228,41 +238,42 @@ func NewModel(cfg BridgeConfig) Model {
 	render := NewRenderer(lipgloss.HasDarkBackground())
 	render.ShowThk, render.Verbose, render.Hints = prefs.Transcript.Thinking, prefs.Transcript.Verbose, prefs.General.KeyboardHints
 	return Model{
-		cfg:        cfg,
-		hostKey:    cfg.HostLabel,
-		state:      loadState(cfg.HostLabel),
-		perms:      map[string][]PermissionReq{},
-		progress:   map[string]*turnProgress{},
-		lastTab:    map[string]string{},
-		subs:       map[string]map[string]*ProviderSub{},
-		subTabs:    map[string][]tabItem{},
-		hist:       loadHistory(),
-		modelCache: map[string][]ModelInfo{},
-		panes:      map[paneID]*termPane{},
-		commands:   map[string][]slashCommand{},
-		cmdLoading: map[string]bool{},
-		cmdErr:     map[string]string{},
-		askPlans:   map[string]*askPlan{},
-		ompChecked: map[string]ompChecked{},
-		wsViews:    map[string]*wsView{},
-		timeline:   NewTimeline(),
-		render:     render,
-		vp:         viewport.New(80, 20),
-		input:      ta,
-		spin:       sp,
-		follow:     true,
-		prefs:      prefs,
-		confStamp:  stampOf(configPath()),
-		status:     prefsErr,
-		statusT:    time.Now(),
-		isErr:      prefsErr != "",
+		cfg:         cfg,
+		restartGate: &restartGate{},
+		hostKey:     cfg.HostLabel,
+		state:       loadState(cfg.HostLabel),
+		perms:       map[string][]PermissionReq{},
+		progress:    map[string]*turnProgress{},
+		lastTab:     map[string]string{},
+		subs:        map[string]map[string]*ProviderSub{},
+		subTabs:     map[string][]tabItem{},
+		hist:        loadHistory(),
+		modelCache:  map[string][]ModelInfo{},
+		panes:       map[paneID]*termPane{},
+		commands:    map[string][]slashCommand{},
+		cmdLoading:  map[string]bool{},
+		cmdErr:      map[string]string{},
+		askPlans:    map[string]*askPlan{},
+		ompChecked:  map[string]ompChecked{},
+		wsViews:     map[string]*wsView{},
+		timeline:    NewTimeline(),
+		render:      render,
+		vp:          viewport.New(80, 20),
+		input:       ta,
+		spin:        sp,
+		follow:      true,
+		prefs:       prefs,
+		confStamp:   stampOf(configPath()),
+		status:      prefsErr,
+		statusT:     time.Now(),
+		isErr:       prefsErr != "",
 	}
 }
 
 func (m Model) Init() tea.Cmd {
 	// Init has a value receiver, so the bridge is started from Update where state sticks.
 	start := func() tea.Msg { return bridgeRestartMsg{} }
-	cmds := []tea.Cmd{start, m.spin.Tick, configTick()}
+	cmds := []tea.Cmd{start, m.spin.Tick, configTick(), localBinaryTick(m.binaryWatcher)}
 	if m.prefs.Behavior.TerminalTitle {
 		cmds = append(cmds, tea.SetWindowTitle("paseo"))
 	}
@@ -310,26 +321,30 @@ func waitBridge(br *Bridge) tea.Cmd {
 
 // call runs a bridge request off the UI thread and reports it as an actionDoneMsg.
 func (m *Model) call(what, op string, fields map[string]any) tea.Cmd {
+	tracked := m.beginRestartOperation()
 	br := m.br
 	if br == nil {
-		return func() tea.Msg { return actionDoneMsg{what: what, err: fmt.Errorf("not connected")} }
+		return func() tea.Msg {
+			return actionDoneMsg{restartTracked: tracked, what: what, err: fmt.Errorf("not connected")}
+		}
 	}
 	return func() tea.Msg {
 		_, err := br.Call(op, fields, 60*time.Second)
-		return actionDoneMsg{what: what, err: err}
+		return actionDoneMsg{restartTracked: tracked, what: what, err: err}
 	}
 }
 
 // Send once, with the chosen behavior. Never retry a transport failure: the
 // server might have admitted the message before its response was lost.
 func (m *Model) sendMessage(agentID, text string, images []string, queue bool) tea.Cmd {
+	tracked := m.beginRestartOperation()
 	br := m.br
 	fields := map[string]any{"agentId": agentID, "text": text, "images": images}
 	if queue {
 		fields["behavior"] = "queue"
 	}
 	return func() tea.Msg {
-		result := sendDoneMsg{agentID: agentID, text: text, images: images}
+		result := sendDoneMsg{restartTracked: tracked, agentID: agentID, text: text, images: images}
 		if br == nil {
 			result.err = fmt.Errorf("Not sent: not connected")
 			return result
@@ -410,13 +425,13 @@ func (m *Model) handleBridge(b BridgeMsg) tea.Cmd {
 				}
 			}
 		}
-		return tea.Batch(m.reconcile(hadPerm), m.driveAsks())
+		return tea.Batch(m.reconcile(hadPerm), m.restoreAfterRestart(), m.driveAsks())
 	case "workspaces":
 		hadPerm := m.permHeight()
 		m.wsKnown = true
 		m.workspaces = b.Workspaces
 		m.emptyProjects = b.EmptyProjects
-		cmd := m.reconcile(hadPerm)
+		cmd := tea.Batch(m.reconcile(hadPerm), m.restoreAfterRestart())
 		if !m.startupDone { // the start-up choice: the command center or the New workspace form
 			m.startupDone = true
 			if m.overlay == ovNone {
@@ -1153,6 +1168,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.historyOlderLoading = false
 		return m, tea.Tick(2*time.Second, func(time.Time) tea.Msg { return bridgeRestartMsg{} })
 
+	case localBinaryMsg:
+		m.handleLocalBinary(msg.candidate)
+		return m, localBinaryTick(m.binaryWatcher)
+
 	case updateAvailableMsg:
 		m.updateAvail, m.updateHint = msg.version, updateHint()
 		return m, nil
@@ -1175,6 +1194,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case sendDoneMsg:
+		m.endRestartOperation(msg.restartTracked)
 		if msg.err != nil {
 			// Restore only a definite, pre-dispatch refusal, and never overwrite a
 			// different chat or a draft the user has already started typing.
@@ -1193,6 +1213,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case actionDoneMsg:
+		m.endRestartOperation(msg.restartTracked)
 		if msg.err != nil {
 			m.setStatus(msg.what+" failed: "+msg.err.Error(), true)
 		} else if msg.what != "" {
@@ -1290,6 +1311,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case newAgentDoneMsg:
+		m.endRestartOperation(msg.restartTracked)
 		if f := m.form; f != nil {
 			f.busy = false
 			if msg.err != nil {
@@ -1396,6 +1418,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, m.loadBranches(p.root))
 
 	case clipboardImageMsg:
+		m.endRestartOperation(msg.restartTracked)
 		if m.form != nil && !msg.none {
 			m.form.pasting = false
 		}
@@ -1491,6 +1514,16 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.overlay == ovLocalRestart {
+		switch k.String() {
+		case "y", "Y":
+			cmd := m.requestLocalRestart()
+			return m, cmd
+		case "n", "N", "esc", "q", "ctrl+c":
+			m.postponeLocalRestart()
+		}
+		return m, nil
+	}
 	if m.overlay == ovPane { // the pane's program gets every key
 		m.paneKey(k)
 		return m, nil
@@ -1656,7 +1689,12 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		switch k.String() {
 		case "ctrl+v":
-			return m, readClipboardImage
+			tracked := m.beginRestartOperation()
+			return m, func() tea.Msg {
+				msg := readClipboardImage().(clipboardImageMsg)
+				msg.restartTracked = tracked
+				return msg
+			}
 		case "up":
 			if m.input.Line() == 0 {
 				var prompts []string
@@ -2251,6 +2289,7 @@ func (m *Model) rememberNewChoices(f *NewAgentForm) {
 }
 
 type newAgentDoneMsg struct {
+	restartTracked       bool
 	agentID, workspaceID string
 	err                  error
 }
@@ -2265,6 +2304,7 @@ func (m *Model) submitNewForm() tea.Cmd {
 		f.busy, f.err = false, "not connected"
 		return nil
 	}
+	tracked := m.beginRestartOperation()
 	return func() tea.Msg {
 		data, err := br.Call(op, fields, 10*time.Minute)
 		var res struct {
@@ -2274,7 +2314,7 @@ func (m *Model) submitNewForm() tea.Cmd {
 		if err == nil {
 			_ = json.Unmarshal(data, &res)
 		}
-		return newAgentDoneMsg{agentID: res.AgentID, workspaceID: res.WorkspaceID, err: err}
+		return newAgentDoneMsg{restartTracked: tracked, agentID: res.AgentID, workspaceID: res.WorkspaceID, err: err}
 	}
 }
 
@@ -2483,6 +2523,8 @@ func (m Model) View() string {
 	}
 
 	switch m.overlay {
+	case ovLocalRestart:
+		return m.centerOver(screen, m.localRestartView())
 	case ovHelp:
 		return m.centerOver(screen, m.helpBox())
 	case ovConfirm:
@@ -2555,6 +2597,9 @@ func (m Model) footerNotice() string {
 		return sYellow.Render(" History update failed; retrying…")
 	case m.historyRefreshing && m.historyReady:
 		return sMuted.Render(" Updating messages…")
+	}
+	if note := m.localRestartNotice(); note != "" {
+		return sBlue.Render(note)
 	}
 	if !m.prefs.General.KeyboardHints && m.updateAvail != "" {
 		return sBlue.Render(" ↑ "+m.updateAvail+" available") + sMuted.Render(" · "+m.updateHint)

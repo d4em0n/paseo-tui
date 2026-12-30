@@ -56,11 +56,52 @@ func main() {
 		cfg.Args, cfg.HostLabel = []string{"--home", *home}, *home
 	}
 
-	p := tea.NewProgram(NewModel(cfg), tea.WithAltScreen(), tea.WithMouseCellMotion())
-	_, err = p.Run()
-	fmt.Print("\x1b]2;\x07") // clear the title we set, so the terminal or shell shows its own again
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "paseo-tui:", err)
-		os.Exit(1)
+	watcher := newBinaryWatcher()
+	resume := readResumeSelection()
+	dismissed := ""
+	restartError := ""
+	for {
+		model := NewModel(cfg)
+		model.binaryWatcher = watcher
+		model.resumeSelection = resume
+		model.dismissedRestart = dismissed
+		if restartError != "" {
+			model.setStatus(restartError, true)
+		}
+		if resume != nil {
+			model.startupDone = true
+			model.selectedID = resume.Agent
+		}
+		p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
+		final, err := p.Run()
+		fmt.Print("\x1b]2;\x07") // clear the title after Bubble Tea restores the terminal
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "paseo-tui:", err)
+			os.Exit(1)
+		}
+		result, ok := final.(Model)
+		if !ok || result.restartRequest == nil {
+			return
+		}
+		request := result.restartRequest
+		closeBridgeForRestart(result.br)
+		// A second update might have replaced the candidate while the UI
+		// was shutting down. Never launch a different, unapproved build.
+		if watcher == nil || !replacementStillInstalled(watcher.path, request.candidate) {
+			restartError = "Installed build changed during restart; reopened the current session"
+			resume = &request.resume
+			continue
+		}
+		started, err := executeRestart(watcher.path, os.Args, resumeEnvironment(request.resume))
+		if err != nil {
+			if !started {
+				resume, dismissed = &request.resume, request.candidate.digest
+				restartError = "Restart failed; reopened current session: " + titleSafe(err.Error(), 160)
+				continue
+			}
+			fmt.Fprintln(os.Stderr, "paseo-tui restart:", err)
+			os.Exit(1)
+		}
+		return // Windows: replacement exited; Unix exec does not return.
 	}
 }

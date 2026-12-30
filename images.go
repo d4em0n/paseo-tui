@@ -20,9 +20,10 @@ import (
 var imageExts = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true}
 
 type clipboardImageMsg struct {
-	path string
-	err  error
-	none bool // clipboard holds no image: fall back to a text paste
+	restartTracked bool
+	path           string
+	err            error
+	none           bool // clipboard holds no image: fall back to a text paste
 }
 
 func pasteDir() string {
