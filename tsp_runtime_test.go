@@ -215,3 +215,20 @@ func TestTSPInlineNodeIdentityGeneration(t *testing.T) {
 		t.Fatal("native history keys crossed chat generations")
 	}
 }
+
+func TestTSPProgramStateProtectsDraftAndMutations(t *testing.T) {
+	m := tspTestModel(t)
+	m.connected = true
+	if got := tspProgramState(m); got != "idle" {
+		t.Fatalf("idle state = %q", got)
+	}
+	m.input.SetValue("unsent")
+	if got := tspProgramState(m); got != "working" {
+		t.Fatalf("unsent draft state = %q", got)
+	}
+	m.input.SetValue("")
+	m.attachments = []string{"/tmp/fixture.png"}
+	if got := tspProgramState(m); got != "working" {
+		t.Fatalf("attachment state = %q", got)
+	}
+}

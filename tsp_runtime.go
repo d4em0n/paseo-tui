@@ -576,8 +576,8 @@ func tspSend(m Model, e *tern.Send) (Model, tea.Cmd) {
 	return tspKey(m, tea.KeyMsg{Type: tea.KeyEnter})
 }
 
-// Only the selected actual agent drives Tern's agent indicator. Never
-// claim another background Paseo agent's status for this pane.
+// Reflect the selected agent and protect unsent local work using Tern's
+// program-close guard. Never claim another background agent's status.
 func (r *tspRuntime) reportSelected(m Model) {
 	if m.prefs.Behavior.TerminalTitle {
 		title := m.windowTitle()
@@ -586,6 +586,16 @@ func (r *tspRuntime) reportSelected(m Model) {
 			_, _ = os.Stdout.WriteString("\x1b]2;" + titleSafe(title, 110) + "\x07")
 		}
 	}
+	state := tspProgramState(m)
+	if state != r.reportedStatus {
+		r.reportedStatus = state
+		_, _ = os.Stdout.WriteString("\x1b]7501;state=" + state + ":app=paseo-tui\x1b\\")
+	}
+}
+
+// A local draft or mutation is still work even when the selected agent is
+// idle. Exclude automatic session restoration, which is safe to cancel.
+func tspProgramState(m Model) string {
 	state := "idle"
 	if a := m.current(); a != nil && m.connected {
 		switch {
@@ -597,8 +607,15 @@ func (r *tspRuntime) reportSelected(m Model) {
 			state = "error"
 		}
 	}
-	if state != r.reportedStatus {
-		r.reportedStatus = state
-		_, _ = os.Stdout.WriteString("\x1b]7501;state=" + state + ":app=paseo-tui\x1b\\")
+	if state != "blocked" && (m.input.Value() != "" || len(m.attachments) > 0 || m.restartGate != nil && m.restartGate.pending > 0) {
+		return "working"
 	}
+	if state == "idle" {
+		for _, plan := range m.askPlans {
+			if plan != nil && !plan.finished {
+				return "blocked"
+			}
+		}
+	}
+	return state
 }
