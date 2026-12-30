@@ -173,7 +173,12 @@ func (m *Model) applySubUpdate(raw json.RawMessage) {
 
 // ---------- what belongs to an agent ----------
 
-func childOf(a Agent) string { return a.Snap.Labels[parentLabel] }
+func childOf(a Agent) string {
+	if id := deref(a.Snap.ParentAgentID); id != "" {
+		return id
+	}
+	return a.Snap.Labels[parentLabel]
+}
 
 // subagentEntry is one row of an agent's subagent track/list.
 type subagentEntry struct {

@@ -284,6 +284,9 @@ func (m *Model) endRestartOperation(tracked bool) {
 }
 
 func (m *Model) restartBlocker() string {
+	if m.tspNative && len(m.tspDrafts) != 0 {
+		return "finish drafts in your other chats first"
+	}
 	if m.input.Value() != "" || len(m.attachments) != 0 {
 		return "finish your draft first"
 	}

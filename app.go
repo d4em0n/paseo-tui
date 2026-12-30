@@ -46,6 +46,7 @@ const (
 	ovPrefs
 	ovLocalRestart
 	ovNativeContext
+	ovNativeSubs
 )
 
 // ---------- messages ----------
@@ -167,7 +168,9 @@ type Model struct {
 	state         *uiState
 	hostKey       string
 
-	attachments        []string          // image files to send with the next message
+	attachments        []string            // image files to send with the next message
+	tspDrafts          map[string]tspDraft // unsent drafts shelved by conversation while using native tabs
+	tspSubPicker       *tspSubPicker
 	tspAttachmentBlobs map[string]string // native thumbnails for user-selected draft attachments
 	tspNative          bool              // native renderer cannot display embedded interactive subprocesses
 
@@ -581,6 +584,9 @@ func (m *Model) markSeen() tea.Cmd {
 
 // watch points the transcript at the selected agent.
 func (m *Model) watch() tea.Cmd {
+	if m.overlay == ovNativeSubs {
+		m.overlay, m.tspSubPicker = ovNone, nil
+	}
 	if a := m.agentByID(m.selectedID); a != nil {
 		m.input.Placeholder = "Message " + truncate(agentLabel(*a), 48) + "…"
 	}
@@ -736,6 +742,7 @@ func (m *Model) selectTab(agentID string) tea.Cmd {
 }
 
 func (m *Model) selectItem(t tabItem) tea.Cmd {
+	m.tspSwitchDraft(t.key())
 	if t.key() != "" && m.selWS != "" {
 		m.lastTab[m.selWS] = t.key()
 	}
@@ -1201,11 +1208,18 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			// Restore only a definite, pre-dispatch refusal, and never overwrite a
 			// different chat or a draft the user has already started typing.
-			if strings.HasPrefix(msg.err.Error(), "Not sent:") && m.selectedID == msg.agentID && m.input.Value() == "" && len(m.attachments) == 0 {
+			if strings.HasPrefix(msg.err.Error(), "Not sent:") && m.selectedID == msg.agentID && m.selSub == nil && m.input.Value() == "" && len(m.attachments) == 0 {
 				m.input.SetValue(msg.text)
 				m.attachments = msg.images
 				m.fitInput()
 				m.layout()
+			} else if m.tspNative && strings.HasPrefix(msg.err.Error(), "Not sent:") && m.currentKey() != msg.agentID {
+				if m.tspDrafts == nil {
+					m.tspDrafts = map[string]tspDraft{}
+				}
+				if _, exists := m.tspDrafts[msg.agentID]; !exists {
+					m.tspDrafts[msg.agentID] = tspDraft{msg.text, tspUTF16Len(msg.text), append([]string(nil), msg.images...)}
+				}
 			}
 			m.setStatus(msg.err.Error(), true)
 		} else if msg.queued {
@@ -1585,6 +1599,9 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.usageKey(k)
 	case ovPrefs:
 		return m, m.prefsKey(k)
+	case ovNativeSubs:
+		cmd := m.tspSubPickerKey(k)
+		return m, cmd
 	case ovSubs:
 		done, pick := m.subList.Update(k)
 		if done {
@@ -1954,6 +1971,10 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "F":
 		return m.openPane(paneFiles)
 	case "u":
+		if m.tspNative {
+			m.openNativeSubagents()
+			return m, nil
+		}
 		if m.selectedID != "" {
 			parent := m.selectedID
 			name := parent
@@ -2338,11 +2359,14 @@ func (m *Model) submitNewForm() tea.Cmd {
 // quit asks before exiting (unless the settings say not to); open panes are
 // always asked about, since they close with it.
 func (m Model) quit(key string) (tea.Model, tea.Cmd) {
-	if !m.prefs.Behavior.ConfirmQuit && len(m.runningPanes()) == 0 {
+	if !m.prefs.Behavior.ConfirmQuit && len(m.runningPanes()) == 0 && (!m.tspNative || !m.tspHasDrafts()) {
 		m.shutdown()
 		return m, tea.Quit
 	}
 	q := "Quit paseo-tui?"
+	if m.tspNative && m.tspHasDrafts() {
+		q += " Unsent chat drafts will be discarded."
+	}
 	if ps := m.runningPanes(); len(ps) > 0 {
 		var names []string
 		for _, p := range ps {

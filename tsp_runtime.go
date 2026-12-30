@@ -38,6 +38,14 @@ const tspLayoutCSS = `
 [data-role='paseo.thought'] { color:var(--t3); font-style:italic; }
 [data-role='paseo.context-card'] { padding:16px; gap:12px; }
 [data-role='paseo.context-caption'] { color:var(--t3); font-size:.9em; }
+[data-role='paseo.tab-rail'] { width:100%; min-width:0; max-width:736px; margin:0 auto; padding:2px 4px; gap:7px; align-items:center; justify-content:flex-start; }
+[data-role='paseo.tabs'] { min-width:0; max-width:100%; overflow-x:auto; scrollbar-width:none; scroll-padding:5px; flex:0 1 auto !important; border:0 !important; border-radius:12px !important; padding:2px !important; gap:2px; background:var(--l1) !important; box-shadow:inset 0 0 0 1px var(--well-line); }
+[data-role='paseo.tabs'] .sf-tab { flex-shrink:0; white-space:nowrap; border:0 !important; border-radius:9px !important; height:24px; padding:0 9px; font-size:12px; }
+[data-role='paseo.tabs'] .sf-tab.on { background:var(--l2) !important; box-shadow:0 1px 3px rgba(0,0,0,.09), inset 0 0 0 1px var(--well-line); color:var(--t1); }
+[data-role='paseo.tabs'] .sf-tab .sf-t-muted { font-size:.85em; }
+[data-role='paseo.tab-rail'] [data-role='paseo.chip'] { min-width:0; flex-shrink:0; border-radius:14px !important; color:var(--t3); background:var(--l1); }
+[data-role='paseo.tab-rail'] .sf-btn-label { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
 `
 
 // The bridge, commands and draft/send policy belong to Model. Native mode
@@ -607,7 +615,7 @@ func tspProgramState(m Model) string {
 			state = "error"
 		}
 	}
-	if state != "blocked" && (m.input.Value() != "" || len(m.attachments) > 0 || m.restartGate != nil && m.restartGate.pending > 0) {
+	if state != "blocked" && (m.tspHasDrafts() || m.restartGate != nil && m.restartGate.pending > 0) {
 		return "working"
 	}
 	if state == "idle" {

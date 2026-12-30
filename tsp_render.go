@@ -402,8 +402,12 @@ func tspView(m Model, c tern.Caps) tern.View {
 		}
 		dock = append(dock, tspRoleText("status", m.status, "paseo.status-note", tone))
 	}
-	if a != nil && len(m.perms[a.ID]) > 0 {
+	if a != nil && m.selSub == nil && len(m.perms[a.ID]) > 0 {
 		dock = append(dock, tspNode("row", "pending", map[string]any{"role": "paseo.pending", "align": "center", "gap": "sm"}, tspRoleText("note", "Your agent needs permission", "paseo.meta", "warning"), tspNode("col", "fill", map[string]any{"grow": 1}), tspButton(c, "review", "Review request", "paseo-review="+identity, false)))
+	}
+	rail := tspTabRail(m, c)
+	if rail != nil {
+		dock = append(dock, rail)
 	}
 	children := []tern.Element{}
 	var attachments []tern.Element
@@ -427,7 +431,9 @@ func tspView(m Model, c tern.Caps) tern.View {
 	}
 	sendable := a != nil && m.selSub == nil && m.connected && m.br != nil && m.overlay == ovNone
 	prompt := "Choose a chat to begin…"
-	if a != nil {
+	if m.selSub != nil {
+		prompt = "Read-only subagent transcript · return to parent to send"
+	} else if a != nil {
 		prompt = "Ask anything, or steer your agent…"
 	}
 	if c.HasKind("editor") {
@@ -439,7 +445,7 @@ func tspView(m Model, c tern.Caps) tern.View {
 	// container, fold behavior, responsive model slot and theme styling.
 	var bar []tern.Element
 	bar = append(bar, tspChip(c, "new", "", "plus", "New chat (n)", "paseo-new", "extras", !m.connected))
-	if a != nil {
+	if a != nil && m.selSub == nil {
 		model := a.Provider
 		if parts := strings.SplitN(model, "/", 2); len(parts) == 2 {
 			model = parts[1]
@@ -456,12 +462,12 @@ func tspView(m Model, c tern.Caps) tern.View {
 	if v := m.wsViews[m.selWS]; v != nil {
 		workspace = v.ws.DisplayName()
 	}
-	if a != nil && a.Name != "" && a.Name != workspace {
+	if rail == nil && a != nil && a.Name != "" && a.Name != workspace {
 		workspace = a.Name
 	}
 	bar = append(bar, tspChip(c, "workspace", workspace, "folder", "Switch workspace or chat (b)", "paseo-switch", "extras", false))
 	bar = append(bar, tspNode("text", "fill", map[string]any{"text": "", "grow": 1}))
-	if a != nil && a.Snap.LastUsage != nil && a.Snap.LastUsage.ContextWindowMaxTokens > 0 {
+	if a != nil && m.selSub == nil && a.Snap.LastUsage != nil && a.Snap.LastUsage.ContextWindowMaxTokens > 0 {
 		u := a.Snap.LastUsage
 		bar = append(bar, tspChip(c, "context", fmt.Sprintf("%d%%", u.ContextWindowUsed*100/u.ContextWindowMaxTokens), "gauge", "Context and usage", "paseo-context="+identity, "usage", false))
 	}
@@ -469,7 +475,7 @@ func tspView(m Model, c tern.Caps) tern.View {
 		bar = append(bar, tspNode("text", "connection", map[string]any{"text": "Offline", "role": "paseo.meta", "tone": "warning", "title": "Disconnected from " + tspHostLabel(m.cfg.HostLabel)}))
 	}
 	hasDraft := strings.TrimSpace(m.input.Value()) != "" || len(m.attachments) > 0
-	working := a != nil && (a.Status == "running" || a.Status == "working")
+	working := a != nil && m.selSub == nil && (a.Status == "running" || a.Status == "working")
 	if working {
 		bar = append(bar, tspChip(c, "stop", "", "stop", "Stop turn (s)", "paseo-stop="+identity, "extras", !sendable))
 	}
@@ -528,6 +534,15 @@ func tspOverlay(m Model, c tern.Caps) tern.Element {
 				label, _, _ := tspPaletteRow(r)
 				kids = append(kids, tspButton(c, fmt.Sprint(i), label, fmt.Sprintf("paseo-palette=%d", i), false))
 			}
+		}
+	case ovNativeSubs:
+		if c.HasKind("picker") {
+			return tspSubagentsPicker(m)
+		}
+		title = "Subagents"
+		for _, e := range m.tspSubPickerRows() {
+			id := tspScopedTabID(m, e.tab())
+			kids = append(kids, tspButton(c, "sub-"+id, e.label(), "paseo-sub-pick="+id, false))
 		}
 	case ovNativeContext:
 		return tspContextOverlay(m, c)
@@ -592,6 +607,9 @@ func tspOverlay(m Model, c tern.Caps) tern.Element {
 	return tspCol(key, kids...)
 }
 func tspViewEvent(m Model, ev tern.Event) (Model, tea.Cmd, bool) {
+	if n, cmd, ok := tspTabEvent(m, ev); ok {
+		return n, cmd, true
+	}
 	if n, cmd, ok := tspSettingsPickerEvent(m, ev); ok {
 		return n, cmd, true
 	}
@@ -636,6 +654,19 @@ func tspViewEvent(m Model, ev tern.Event) (Model, tea.Cmd, bool) {
 		if (m.overlay == ovConfirm || m.overlay == ovLocalRestart) && (v == "y" || v == "n") {
 			return runes(v)
 		}
+	case "paseo-sub-pick":
+		if m.tspSubPickerLive() {
+			if id, ok := a.Value.(string); ok {
+				for _, e := range m.tspSubPickerRows() {
+					if id == tspScopedTabID(m, e.tab()) {
+						m.tspSubPicker.selected = id
+						cmd := m.tspSubPickerKey(tea.KeyMsg{Type: tea.KeyEnter})
+						return m, cmd, true
+					}
+				}
+			}
+		}
+		return m, nil, true
 	case "paseo-palette":
 		if m.overlay != ovPalette || m.palette == nil {
 			return m, nil, true
@@ -677,6 +708,22 @@ func tspViewEvent(m Model, ev tern.Event) (Model, tea.Cmd, bool) {
 				return m, nil, true
 			}
 			m.overlay = ovNativeContext
+			return m, nil, true
+		case "paseo-more-tabs":
+			if a.ID == "dock.chat-tabs.more" && value == tspChatToken(m) {
+				m.openNativeTabPicker()
+			}
+			return m, nil, true
+		case "paseo-subagents":
+			if a.ID == "dock.chat-tabs.subagents" && value == tspChatToken(m) {
+				m.openNativeSubagents()
+			}
+			return m, nil, true
+		case "paseo-close-sub":
+			if a.ID == "dock.chat-tabs.close" && value == tspChatToken(m) {
+				cmd := m.closeSubTab()
+				return m, cmd, true
+			}
 			return m, nil, true
 		case "paseo-new":
 			m.focus = focusList
