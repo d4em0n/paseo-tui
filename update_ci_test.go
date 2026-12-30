@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -368,6 +369,97 @@ func TestForkSigningKeyFailsClosed(t *testing.T) {
 	if !validForkReleaseKey() {
 		t.Fatal("valid independent fork public key rejected")
 	}
+}
+
+// Exercise the actual HTTP redirect path with a strict REST endpoint,
+// rather than calling CheckRedirect by itself.
+func TestArtifactRESTMediaTypeAndStorageRedirect(t *testing.T) {
+	for _, unauthorized := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(fmt.Sprint(unauthorized), func(t *testing.T) {
+			calls, tokens := 0, 0
+			client := newGitHubHTTPClient()
+			client.Transport = updaterTransport(func(req *http.Request) (*http.Response, error) {
+				calls++
+				status := http.StatusOK
+				headers := make(http.Header)
+				body := "zip"
+				if req.URL.Host == "api.github.com" {
+					if req.Header.Get("Accept") != "application/vnd.github+json" || req.Header.Get("X-GitHub-Api-Version") != "2022-11-28" {
+						// Mirrors GitHub's strict REST media negotiation.
+						status = http.StatusUnsupportedMediaType
+					} else if calls == 1 {
+						if req.Header.Get("Authorization") != "" {
+							t.Fatal("initial request leaked credential")
+						}
+						status = unauthorized
+					} else {
+						if req.Header.Get("Authorization") != "Bearer test-token" {
+							t.Fatal("missing authenticated retry")
+						}
+						status = http.StatusFound
+						headers.Set("Location", "https://storage.example.test/archive.zip?signed=opaque")
+						body = ""
+					}
+				} else if req.URL.Host == "storage.example.test" {
+					for _, h := range []string{"Authorization", "Cookie", "Referer", "Accept", "X-GitHub-Api-Version"} {
+						if req.Header.Get(h) != "" {
+							t.Fatalf("redirect carried %s", h)
+						}
+					}
+				} else {
+					t.Fatal("unexpected host")
+				}
+				return &http.Response{StatusCode: status, Header: headers, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})
+			g := &ciGitHub{http: client, allowAuth: true, loadToken: func(context.Context) (string, error) { tokens++; return "test-token", nil }}
+			got, err := g.get(context.Background(), "/actions/artifacts/123/zip", 100, true)
+			if err != nil || string(got) != "zip" || calls != 3 || tokens != 1 {
+				t.Fatalf("download failed: %q %v calls=%d tokens=%d", got, err, calls, tokens)
+			}
+		})
+	}
+}
+
+// Main-push-only CI smoke test: verify the actual authenticated API download
+// of the freshly uploaded artifact. Ordinary test runs never use network or
+// credentials, and the smoke test verifies bytes without installing anything.
+func TestLiveCIArtifactDownload(t *testing.T) {
+	rawID := os.Getenv("PASEO_CI_SMOKE_ARTIFACT_ID")
+	if rawID == "" {
+		if os.Getenv("PASEO_CI_SMOKE_SHA") != "" {
+			t.Fatal("missing artifact upload output")
+		}
+		t.Skip("live artifact smoke test is only enabled on the fork's main CI push")
+	}
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("GITHUB_REPOSITORY") != repoSlug || os.Getenv("GITHUB_EVENT_NAME") != "push" || os.Getenv("GITHUB_REF") != "refs/heads/main" {
+		t.Fatal("live artifact smoke test must run on the fork's main push")
+	}
+	id, err := strconv.ParseInt(rawID, 10, 64)
+	sha := os.Getenv("PASEO_CI_SMOKE_SHA")
+	digest := strings.TrimPrefix(os.Getenv("PASEO_CI_SMOKE_ARTIFACT_DIGEST"), "sha256:")
+	decoded, digestErr := hex.DecodeString(digest)
+	if err != nil || id <= 0 || !fullSHA.MatchString(sha) || sha != os.Getenv("GITHUB_SHA") || digestErr != nil || len(decoded) != sha256.Size {
+		t.Fatal("invalid trusted CI upload outputs")
+	}
+	token := strings.TrimSpace(os.Getenv("GH_TOKEN"))
+	if token == "" {
+		t.Fatal("missing read-only CI token")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	g := newCIGitHub(true)
+	// Exercise authenticated REST negotiation even if anonymous access
+	// becomes available in the future.
+	g.token, g.triedToken = token, true
+	c := &ciCandidate{Run: ciRun{HeadSHA: sha}, Artifact: ciArtifact{ID: id, Digest: "sha256:" + strings.ToLower(digest), Expires: time.Now().Add(10 * time.Minute)}}
+	bin, err := downloadCI(ctx, g, c, "linux", "amd64")
+	if err != nil {
+		t.Fatalf("live artifact download/verification failed: %v", err)
+	}
+	if len(bin) == 0 {
+		t.Fatal("verified executable is empty")
+	}
+	t.Logf("Verified exact Linux amd64 CI executable (%d bytes)", len(bin))
 }
 
 func TestArtifactMissingAuthMessage(t *testing.T) {

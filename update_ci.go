@@ -237,6 +237,12 @@ func newGitHubHTTPClient() *http.Client {
 		req.Header.Del("Authorization")
 		req.Header.Del("Referer")
 		req.Header.Del("Cookie")
+		// The REST endpoint negotiates JSON, then redirects to an opaque
+		// archive URL. Object storage does not speak GitHub API media types.
+		if req.URL.Hostname() != "api.github.com" {
+			req.Header.Del("Accept")
+			req.Header.Del("X-GitHub-Api-Version")
+		}
 		return nil
 	}}
 }
@@ -258,17 +264,17 @@ func githubAuthToken(ctx context.Context) (string, error) {
 	return "", errors.New("GitHub artifact download needs authentication: run gh auth login --hostname github.com, or set a read-only GH_TOKEN with Actions access, then retry")
 }
 
-func (g *ciGitHub) one(ctx context.Context, path string, limit int64, archive bool) ([]byte, error) {
+func (g *ciGitHub) one(ctx context.Context, path string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, githubAPI+"/repos/"+repoSlug+path, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "paseo-tui/"+version)
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	// Download an artifact is a REST endpoint that returns a redirect,
+	// not a raw release asset endpoint. GitHub requires this REST media
+	// type even for /actions/artifacts/{id}/zip (octet-stream can yield 415).
 	req.Header.Set("Accept", "application/vnd.github+json")
-	if archive {
-		req.Header.Set("Accept", "application/octet-stream")
-	}
 	if g.token != "" {
 		req.Header.Set("Authorization", "Bearer "+g.token)
 	}
@@ -288,7 +294,7 @@ func (g *ciGitHub) one(ctx context.Context, path string, limit int64, archive bo
 }
 
 func (g *ciGitHub) get(ctx context.Context, path string, limit int64, archive bool) ([]byte, error) {
-	data, err := g.one(ctx, path, limit, archive)
+	data, err := g.one(ctx, path, limit)
 	var status githubStatusError
 	if !g.allowAuth || !errors.As(err, &status) || (status.code != 401 && status.code != 403 && status.code != 404) || g.triedToken {
 		return data, err
@@ -299,7 +305,7 @@ func (g *ciGitHub) get(ctx context.Context, path string, limit int64, archive bo
 		return nil, authErr
 	}
 	g.token = token
-	data, err = g.one(ctx, path, limit, archive)
+	data, err = g.one(ctx, path, limit)
 	if archive && errors.As(err, &status) && (status.code == 401 || status.code == 403 || status.code == 404) {
 		return nil, errors.New("GitHub rejected artifact access; check gh auth status --hostname github.com or a GH_TOKEN with read-only Actions access")
 	}
