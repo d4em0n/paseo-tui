@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, fix/large-session-reliability]
     # Pull requests always run everything, so the required "CI" check is never left waiting.
     paths-ignore:
       - "**.md"
@@ -45,11 +45,18 @@ jobs:
           path: |
             bridge/dist
             bridge/package.json
-          key: bridge-${{ hashFiles('bridge/bridge.ts', 'scripts/build-bridge.sh', 'Makefile') }}
+          key: bridge-${{ hashFiles('bridge/*.ts', 'bridge/*.mjs', 'scripts/build-bridge.sh', 'Makefile') }}
 
       - name: Build bridge (fetches Paseo source)
         if: steps.cache.outputs.cache-hit != 'true'
         run: make bridge
+
+      - name: Timeline watcher regression tests
+        run: node --experimental-strip-types --test bridge/timeline-watch.test.ts
+
+      - name: Real daemon bridge integration (large history and reconnect)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: node --test bridge/real-bridge.test.mjs
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -139,7 +146,7 @@ jobs:
 
   cross-build:
     name: Compile every release platform
-    needs: bridge
+    needs: [bridge, lint, test]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -156,9 +163,18 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # Compile only: binaries are built and published by the release workflow alone.
-      - name: Cross-compile
-        run: make cross
+      # Development-only artifact; no tag, publishing or signing secrets. The
+      # upstream release workflow still builds/signs its own versioned releases.
+      - name: Cross-compile and package CI binaries
+        run: make ci-artifacts VERSION="dev-d4em0n-${GITHUB_SHA:0:12}"
+
+      - name: Upload CI binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paseo-tui-ci
+          path: dist/ci/
+          if-no-files-found: error
+          retention-days: 14
 
   # The single check to require in branch protection.
   ci:

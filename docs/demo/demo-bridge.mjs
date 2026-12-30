@@ -216,35 +216,39 @@ const searchLoop = [
 // ---------- the protocol ----------
 
 let watched = null;
+let watchGen = 0;
 let loopTimer = null;
 
-function watch(agentId) {
+function watch(agentId, generation) {
+  if (generation <= watchGen) return;
+  watchGen = generation;
   watched = agentId;
   clearInterval(loopTimer);
-  emit({ type: "history", agentId, items: histories[agentId] ?? [] });
+  emit({ type: "history", watchGen, agentId, items: histories[agentId] ?? [] });
   if (agentId === "a_search") {
     let step = 0;
     loopTimer = setInterval(() => {
       if (watched !== "a_search") return;
       if (step === searchLoop.length) {
         step = 0;
-        emit({ type: "history", agentId, items: histories.a_search });
+        emit({ type: "history", watchGen, agentId, items: histories.a_search });
         return;
       }
-      for (const item of searchLoop[step++]) emit({ type: "event", agentId, event: { type: "timeline", item } });
+      for (const item of searchLoop[step++]) emit({ type: "event", watchGen, agentId, event: { type: "timeline", item } });
     }, 1400);
   }
 }
 
 // a short streamed reply
 function stream(agentId, text) {
-  const ev = (item) => emit({ type: "event", agentId, event: { type: "timeline", item } });
+  const generation = watchGen;
+  const ev = (item) => { if (watched === agentId && generation === watchGen) emit({ type: "event", watchGen: generation, agentId, event: { type: "timeline", item } }); };
   const mid = id();
   text.split(" ").forEach((w, i) => setTimeout(() => ev({ type: "assistant_message", text: (i ? " " : "") + w, messageId: mid }), 300 + i * 70));
 }
 
 function reply(agentId, text) {
-  emit({ type: "event", agentId, event: { type: "timeline", item: user(text) } });
+  emit({ type: "event", watchGen, agentId, event: { type: "timeline", item: user(text) } });
   stream(agentId, "Done. I added both edge cases to test/cart.test.js and all 9 tests pass.");
 }
 
@@ -254,7 +258,7 @@ function answered(agentId) {
   if (!a) return;
   a.pendingPermissions = [];
   emit({ type: "agents", agents });
-  emit({ type: "event", agentId, event: { type: "timeline", item: { type: "tool_call", callId: "ask1", name: "AskUserQuestion", status: "completed", detail: { type: "plain_text", label: "Question" } } } });
+  emit({ type: "event", watchGen, agentId, event: { type: "timeline", item: { type: "tool_call", callId: "ask1", name: "AskUserQuestion", status: "completed", detail: { type: "plain_text", label: "Question" } } } });
   stream(agentId, "Thanks. I'll check the address, stock and coupon on submit, and block the order with a clear message when one fails.");
 }
 
@@ -278,10 +282,10 @@ const commands = [
 function handle(req) {
   switch (req.op) {
     case "watch":
-      watch(req.agentId);
+      watch(req.agentId, req.watchGen);
       return null;
     case "unwatch":
-      watched = null;
+      if (req.watchGen > watchGen) { watchGen = req.watchGen; watched = null; }
       return null;
     case "send":
       reply(req.agentId, req.text);

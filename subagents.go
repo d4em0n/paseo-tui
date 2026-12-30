@@ -91,6 +91,7 @@ type subagentListMsg struct {
 }
 
 type subTimelineMsg struct {
+	gen  uint64
 	ref  subRef
 	rows []json.RawMessage
 	err  error
@@ -114,7 +115,7 @@ func (m *Model) fetchSubagents(parentID string) tea.Cmd {
 }
 
 func (m *Model) fetchSubTimeline(ref subRef) tea.Cmd {
-	br := m.br
+	br, gen := m.br, m.watchGen
 	if br == nil {
 		return nil
 	}
@@ -136,7 +137,7 @@ func (m *Model) fetchSubTimeline(ref subRef) tea.Cmd {
 				items = append(items, r.Item)
 			}
 		}
-		return subTimelineMsg{ref: ref, rows: items, err: err}
+		return subTimelineMsg{gen: gen, ref: ref, rows: items, err: err}
 	}
 }
 

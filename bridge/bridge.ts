@@ -19,7 +19,7 @@ import { extname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { connectToDaemon } from "paseo-cli/utils/client.js";
 import { selectDaemonTarget, describeDaemonTarget } from "paseo-cli/utils/daemon-target.js";
-import { fetchProjectedTimelineItems } from "paseo-cli/utils/timeline.js";
+import { TimelineWatcher, type Cursor } from "./timeline-watch.ts";
 import { runRunCommand } from "paseo-cli/commands/agent/run.js";
 import { runStart } from "paseo-cli/commands/daemon/start.js";
 
@@ -80,6 +80,7 @@ async function observeAgents(c: Client): Promise<void> {
   } as never);
   sub.subscribe({
     snapshot(snap) {
+      if (client !== c) return;
       agents.clear();
       for (const e of ((snap as unknown as Json).entries as Json[]) ?? []) {
         const agent = e.agent as Json;
@@ -88,6 +89,7 @@ async function observeAgents(c: Client): Promise<void> {
       scheduleFlush();
     },
     update(message) {
+      if (client !== c) return;
       const m = message as unknown as { type: string; payload: Json };
       if (m.type !== "agent_update") return;
       const p = m.payload;
@@ -101,6 +103,7 @@ async function observeAgents(c: Client): Promise<void> {
       scheduleFlush();
     },
     error(err) {
+      if (client !== c) return;
       emit({ type: "warn", message: "agent directory: " + errMessage(err) });
     },
   });
@@ -131,6 +134,7 @@ async function observeWorkspaces(c: Client): Promise<void> {
   } as never);
   sub.subscribe({
     snapshot(snap) {
+      if (client !== c) return;
       const s = snap as unknown as Json;
       workspaces.clear();
       for (const w of (s.entries as Json[]) ?? []) workspaces.set(w.id as string, w);
@@ -138,6 +142,7 @@ async function observeWorkspaces(c: Client): Promise<void> {
       scheduleWsFlush();
     },
     update(message) {
+      if (client !== c) return;
       const m = message as unknown as { type: string; payload: Json };
       if (m.type !== "workspace_update") return;
       const p = m.payload;
@@ -150,6 +155,7 @@ async function observeWorkspaces(c: Client): Promise<void> {
       scheduleWsFlush();
     },
     error(err) {
+      if (client !== c) return;
       emit({ type: "warn", message: "workspaces: " + errMessage(err) });
     },
   });
@@ -163,11 +169,13 @@ async function observeSubagents(c: Client): Promise<void> {
   sub.subscribe({
     snapshot() {},
     update(message) {
+      if (client !== c) return;
       const m = message as unknown as { type: string; payload: Json };
       if (m.type === "agent.provider_subagents.update") emit({ type: "subagent_update", payload: m.payload });
       if (m.type === "project.update") emit({ type: "project_update", payload: m.payload });
     },
     error(err) {
+      if (client !== c) return;
       emit({ type: "warn", message: "subagents: " + errMessage(err) });
     },
   });
@@ -175,72 +183,85 @@ async function observeSubagents(c: Client): Promise<void> {
 }
 
 // ---------- timeline of the watched agent ----------
-let watchGen = 0;
-let watched: { agentId: string; tail: number } | null = null;
-let unwatch: (() => void) | null = null;
-
-async function watch(c: Client, agentId: string, tail: number): Promise<void> {
-  const gen = ++watchGen;
-  watched = { agentId, tail };
-  unwatch?.();
-  unwatch = null;
-  const history = await fetchProjectedTimelineItems({ client: c, agentId, timeoutMs: 8000 }).catch(
-    (err) => {
-      emit({ type: "warn", message: "history: " + errMessage(err) });
-      return [] as unknown[];
-    },
-  );
-  if (gen !== watchGen) return;
-  emit({ type: "history", agentId, items: tail > 0 ? history.slice(-tail) : history });
-  unwatch = c.subscribeAgentTimeline(agentId, (message) => {
-    if (gen !== watchGen) return;
-    const m = message as unknown as { type: string; payload: Json };
-    switch (m.type) {
-      case "agent.timeline.replacement":
-      case "agent.timeline.subscription_restored":
-        // events may have been missed: rebuild the view from history
-        void watch(c, agentId, tail);
-        return;
-      case "agent.timeline.error":
-        emit({ type: "warn", message: "timeline: " + String(m.payload?.error) });
-        return;
-    }
-    emit({ type: "event", agentId, event: m.payload.event, timestamp: m.payload.timestamp });
-  });
-}
+const watcher = new TimelineWatcher(emit);
 
 // ---------- connection ----------
+// connectToDaemon is deliberately a one-shot CLI connection (reconnect disabled).
+// Own reconnection here: close and replace the disconnected client rather than
+// keeping a dead non-null pointer or replaying outstanding user mutations.
 let connecting: Promise<void> | null = null;
+let closing: Promise<void> = Promise.resolve();
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let failures = 0;
+let authBlocked = false;
+let stopping = false;
+
+function scheduleConnect(): void {
+  if (stopping || authBlocked || client || retryTimer || connecting) return;
+  const delay = Math.min(30000, 1000 * 2 ** Math.min(failures, 5));
+  retryTimer = setTimeout(() => { retryTimer = null; void connect(); }, delay);
+}
+
+function detachClient(c: Client): void {
+  if (client !== c) return;
+  client = null;
+  watcher.setClient(null);
+  releaseAgents = releaseWorkspaces = null;
+  closing = Promise.resolve().then(() => c.close()).catch(() => {});
+  scheduleConnect();
+}
 
 function connect(): Promise<void> {
-  if (client) return Promise.resolve();
-  if (!connecting) connecting = doConnect().finally(() => (connecting = null));
+  if (stopping || client?.isConnected) return Promise.resolve();
+  if (!connecting) {
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    connecting = closing.then(doConnect).finally(() => {
+      connecting = null;
+      scheduleConnect();
+    });
+  }
   return connecting;
 }
 
 async function doConnect(): Promise<void> {
+  let c: Client | null = null;
   try {
-    const c = await connectToDaemon({ target });
+    c = await connectToDaemon({ target });
+    if (stopping) { await c.close(); return; }
     client = c;
+    const owned = c;
+    failures = 0;
+    authBlocked = false;
     c.subscribeConnectionStatus((state) => {
-      emit({ type: "conn", state: (state as unknown as Json)?.status ?? state });
+      if (client !== owned) return;
+      emit({ type: "conn", state: state.status });
+      if (state.status === "disconnected" || state.status === "disposed") {
+        detachClient(owned);
+      }
     });
+    if (client !== c) return;
     emit({ type: "connected", host: describeDaemonTarget(target) });
+    watcher.setClient(c);
     await observeAgents(c);
+    if (client !== c) return;
     // older daemons may not stream workspaces; the TUI then derives them from agents
-    await observeWorkspaces(c).catch((err) =>
-      emit({ type: "warn", message: "workspaces unavailable: " + errMessage(err) }),
-    );
-    await observeSubagents(c).catch(() => {}); // older hosts: lists still work, just not live
-    if (watched) await watch(c, watched.agentId, watched.tail);
+    await observeWorkspaces(c).catch((err) => {
+      if (client === c) emit({ type: "warn", message: "workspaces unavailable: " + errMessage(err) });
+    });
+    if (client !== c) return;
+    await observeSubagents(c).catch(() => {});
   } catch (err) {
-    client = null;
-    emit({ type: "down", code: errCode(err), message: errMessage(err) });
+    if (c && client !== c) return;
+    if (c) detachClient(c);
+    failures++;
+    const code = errCode(err);
+    authBlocked = code === "AUTH_REQUIRED" || code === "AUTH_FAILED";
+    emit({ type: "down", code, message: errMessage(err) });
   }
 }
 
 function need(): Client {
-  if (!client) throw new Error("not connected to the daemon");
+  if (!client?.isConnected) throw new Error("not connected to the daemon");
   return client;
 }
 
@@ -265,17 +286,24 @@ async function readImages(paths: unknown): Promise<Array<{ data: string; mimeTyp
 // ---------- requests from the TUI ----------
 async function handle(req: Json): Promise<unknown> {
   const agentId = req.agentId as string;
+  if (req.op === "watch") {
+    watcher.select(agentId, Number(req.watchGen), (req.cursor as Cursor | undefined) ?? null);
+    return null;
+  }
+  if (req.op === "unwatch") {
+    watcher.unselect(Number(req.watchGen));
+    return null;
+  }
+  if (req.op === "reconnect") {
+    authBlocked = false;
+    await connect();
+    if (!client?.isConnected) throw new Error("daemon is still unavailable");
+    return null;
+  }
   if (connecting) await connecting;
   switch (req.op) {
-    case "watch":
-      await watch(need(), agentId, Number(req.tail ?? 400));
-      return null;
-    case "unwatch":
-      watchGen++;
-      watched = null;
-      unwatch?.();
-      unwatch = null;
-      return null;
+    case "older":
+      return watcher.older(agentId, Number(req.watchGen), req.start as Cursor);
     case "send":
       return need().sendAgentMessage(agentId, req.text as string, {
         images: await readImages(req.images),
@@ -464,9 +492,6 @@ async function handle(req: Json): Promise<unknown> {
       await connect();
       return null;
     }
-    case "reconnect":
-      await connect();
-      return null;
     default:
       throw new Error(`unknown op ${String(req.op)}`);
   }
@@ -489,6 +514,9 @@ rl.on("line", (line) => {
   );
 });
 rl.on("close", () => {
+  stopping = true;
+  if (retryTimer) clearTimeout(retryTimer);
+  watcher.setClient(null);
   const done = () => process.exit(0);
   if (client) void client.close().finally(done);
   else done();

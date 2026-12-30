@@ -64,15 +64,16 @@ type ToolDetail struct {
 }
 
 type Entry struct {
-	Kind      string // user, assistant, reasoning, tool, todo, error, notice, compaction
-	Text      string
-	MessageID string
-	Forked    bool   // a user prompt that carried a fork's chat history (shown collapsed)
-	ForkedOf  string // the agent the history came from
-	Level     string
-	Tool      *ToolEntry
-	Todos     []TodoItem
-	rev       int // bumps when content changes, used for render caching
+	Kind                   string // user, assistant, reasoning, tool, todo, error, notice, compaction
+	Text                   string
+	MessageID              string
+	Forked                 bool   // a user prompt that carried a fork's chat history (shown collapsed)
+	ForkedOf               string // the agent the history came from
+	Level                  string
+	Tool                   *ToolEntry
+	Todos                  []TodoItem
+	rev                    int // bumps when content changes, used for render caching
+	sourceStart, sourceEnd uint64
 }
 
 type ToolEntry struct {
@@ -121,7 +122,10 @@ func splitForkHistory(text string) (prompt, from string, ok bool) {
 }
 
 // Apply merges one raw timeline item into the timeline.
-func (t *Timeline) Apply(raw json.RawMessage) {
+func (t *Timeline) Apply(raw json.RawMessage) { t.ApplyPosition(raw, timelinePosition{}) }
+
+func (t *Timeline) ApplyPosition(raw json.RawMessage, pos timelinePosition) {
+	push := func(e *Entry) { timelinePositionAt(pos, e); t.push(e) }
 	var it rawItem
 	if err := json.Unmarshal(raw, &it); err != nil {
 		return
@@ -132,21 +136,22 @@ func (t *Timeline) Apply(raw json.RawMessage) {
 		if prompt, from, ok := splitForkHistory(it.Text); ok {
 			e.Text, e.Forked, e.ForkedOf = prompt, true, from
 		}
-		t.push(e)
+		push(e)
 	case "assistant_message", "reasoning":
 		kind := "assistant"
 		if it.Type == "reasoning" {
 			kind = "reasoning"
 		}
 		if l := t.last(); l != nil && l.Kind == kind && (it.MessageID == "" || l.MessageID == "" || l.MessageID == it.MessageID) {
-			l.Text += it.Text
+			l.Text = appendLiveText(l.Text, it.Text)
+			timelinePositionAt(pos, l)
 			if l.MessageID == "" {
 				l.MessageID = it.MessageID
 			}
 			l.rev++
 			return
 		}
-		t.push(&Entry{Kind: kind, Text: it.Text, MessageID: it.MessageID})
+		push(&Entry{Kind: kind, Text: it.Text, MessageID: it.MessageID})
 	case "tool_call":
 		var d ToolDetail
 		_ = json.Unmarshal(it.Detail, &d)
@@ -159,11 +164,12 @@ func (t *Timeline) Apply(raw json.RawMessage) {
 			e.Tool.Error = errText
 			e.Tool.Name = it.Name
 			mergeDetail(&e.Tool.Detail, d)
+			timelinePositionAt(pos, e)
 			e.rev++
 			return
 		}
 		e := &Entry{Kind: "tool", Tool: &ToolEntry{CallID: it.CallID, Name: it.Name, Status: it.Status, Error: errText, Detail: d}}
-		t.push(e)
+		push(e)
 		if it.CallID != "" {
 			t.byCall[it.CallID] = e
 		}
@@ -172,18 +178,19 @@ func (t *Timeline) Apply(raw json.RawMessage) {
 		for _, e := range t.Entries {
 			if e.Kind == "todo" {
 				e.Todos = it.Items
+				timelinePositionAt(pos, e)
 				e.rev++
 				return
 			}
 		}
-		t.push(&Entry{Kind: "todo", Todos: it.Items})
+		push(&Entry{Kind: "todo", Todos: it.Items})
 	case "error":
-		t.push(&Entry{Kind: "error", Text: it.Message})
+		push(&Entry{Kind: "error", Text: it.Message})
 	case "notification":
-		t.push(&Entry{Kind: "notice", Text: it.Message, Level: it.Level})
+		push(&Entry{Kind: "notice", Text: it.Message, Level: it.Level})
 	case "compaction":
 		if it.Status == "completed" {
-			t.push(&Entry{Kind: "notice", Text: "context compacted", Level: "info"})
+			push(&Entry{Kind: "notice", Text: "context compacted", Level: "info"})
 		}
 	}
 }

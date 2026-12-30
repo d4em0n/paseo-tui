@@ -19,8 +19,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const historyTail = 400
-
 type focus int
 
 const (
@@ -112,6 +110,17 @@ type Model struct {
 	vp       viewport.Model
 	follow   bool
 	progress map[string]*turnProgress
+
+	// The selected transcript and its in-memory cache, scoped to this host.
+	watchGen                                                              uint64
+	watchBridge                                                           *Bridge
+	historyCursor, historyStart                                           *timelineCursor
+	historyHasOlder, historyReady, historyRefreshing, historyOlderLoading bool
+	historyError                                                          string
+	transcriptCache                                                       map[string]cachedTranscript
+	transcriptLRU                                                         []string
+	transcriptBytes                                                       int
+	transcriptDirty                                                       bool
 
 	input   textarea.Model
 	spin    spinner.Model
@@ -266,7 +275,7 @@ func (m *Model) startBridge() tea.Cmd {
 		return nil
 	}
 	m.br = br
-	m.streamID = "" // the new bridge isn't watching anything yet
+	m.watchBridge = nil // the new bridge isn't watching anything yet
 	return waitBridge(br)
 }
 
@@ -310,10 +319,18 @@ func (m *Model) handleBridge(b BridgeMsg) tea.Cmd {
 		m.local = strings.HasPrefix(b.Host, "home ")
 	case "connected":
 		m.connected, m.down, m.downMsg, m.connState = true, false, "", "connected"
+		if (m.watchBridge != m.br || m.selSub != nil) && m.currentKey() != "" {
+			return m.watch()
+		}
 	case "down":
 		m.connected, m.down, m.downCode, m.downMsg, m.loaded = false, true, b.Code, b.Message, true
 	case "conn":
 		m.connState = b.State
+		if b.State != "connected" {
+			m.connected = false
+			m.historyRefreshing = m.streamID != "" && m.selSub == nil
+			m.historyOlderLoading = false
+		}
 	case "warn":
 		m.setStatus(b.Message, true)
 	case "fatal":
@@ -378,17 +395,31 @@ func (m *Model) handleBridge(b BridgeMsg) tea.Cmd {
 		}
 		return cmd
 	case "history":
-		if b.AgentID != m.streamID {
+		if !m.acceptsTimeline(b) {
 			return nil
 		}
-		m.timeline = NewTimeline()
-		m.render.Reset()
-		for _, it := range b.Items {
-			m.timeline.Apply(it)
+		m.applyHistoryPage(b)
+	case "timeline_ready":
+		if !m.acceptsTimeline(b) {
+			return nil
 		}
+		m.historyReady, m.historyRefreshing, m.historyError = true, false, ""
+		m.historyCursor = b.Cursor
+		m.refreshViewport()
+	case "timeline_syncing":
+		if !m.acceptsTimeline(b) {
+			return nil
+		}
+		m.historyRefreshing = true
+		return nil
+	case "timeline_status":
+		if !m.acceptsTimeline(b) {
+			return nil
+		}
+		m.historyRefreshing, m.historyOlderLoading, m.historyError = true, false, b.Error
 		m.refreshViewport()
 	case "event":
-		if b.AgentID != m.streamID {
+		if !m.acceptsTimeline(b) {
 			return nil
 		}
 		m.applyEvent(b)
@@ -443,7 +474,12 @@ func (m *Model) applyEvent(b BridgeMsg) {
 	p := m.prog(b.AgentID)
 	switch ev.Type {
 	case "timeline":
-		m.timeline.Apply(ev.Item)
+		var pos timelinePosition
+		if b.Cursor != nil {
+			pos = timelinePosition{Start: b.Cursor.Seq, End: b.Cursor.Seq}
+		}
+		m.timeline.ApplyPosition(ev.Item, pos)
+		m.historyCursor = b.Cursor
 	case "turn_started":
 		if t, err := time.Parse(time.RFC3339, b.Timestamp); err == nil {
 			p.started = t
@@ -467,7 +503,7 @@ func (m *Model) applyEvent(b BridgeMsg) {
 	default:
 		return
 	}
-	m.refreshViewport()
+	m.transcriptDirty = true
 }
 
 // markSeen clears the "finished, unseen" flag of the agent on screen, like the desktop app.
@@ -489,36 +525,46 @@ func (m *Model) watch() tea.Cmd {
 	if a := m.agentByID(m.selectedID); a != nil {
 		m.input.Placeholder = "Message " + truncate(agentLabel(*a), 48) + "…"
 	}
-	m.timeline = NewTimeline()
-	m.render.Reset()
-	m.follow = true
-	m.detailsScroll = 0
-	m.streamID = m.currentKey()
+	m.switchTranscript(m.currentKey())
+	m.watchGen++
+	m.historyRefreshing = m.streamID != ""
+	m.historyOlderLoading = false
+	m.historyError = ""
 	m.refreshViewport()
-	m.layout()
-	if m.br == nil || !m.connected {
+	if m.br == nil {
 		return nil
 	}
-	br, id := m.br, m.selectedID
+	br, id, gen := m.br, m.selectedID, m.watchGen
+	m.watchBridge = br
+	unwatch := func() tea.Msg {
+		_, _ = br.Call("unwatch", map[string]any{"watchGen": gen}, 10*time.Second)
+		return nil
+	}
 	if id == "" {
-		return func() tea.Msg { _, _ = br.Call("unwatch", nil, 10*time.Second); return nil }
+		return unwatch
 	}
 	if ref := m.selSub; ref != nil {
-		// provider subagents have no live agent stream of their own: fetch, then follow updates
-		unwatch := func() tea.Msg { _, _ = br.Call("unwatch", nil, 10*time.Second); return nil }
+		if !m.connected {
+			return unwatch
+		}
 		return tea.Batch(unwatch, m.fetchSubTimeline(*ref))
 	}
+	fields := watchFields(gen, id, m.historyCursor)
+	watch := func() tea.Msg {
+		if _, err := br.Call("watch", fields, 10*time.Second); err != nil {
+			return watchRequestErr{br: br, gen: gen, err: err}
+		}
+		return nil
+	}
+	if !m.connected {
+		return watch
+	}
 	seen := m.markSeen()
-	var models tea.Cmd // labels for the model badge in the tab bar
+	var models tea.Cmd
 	if a := m.agentByID(id); a != nil {
 		models = m.loadModels(a.Snap.Provider)
 	}
-	return tea.Batch(seen, models, m.fetchSubagents(id), func() tea.Msg {
-		if _, err := br.Call("watch", map[string]any{"agentId": id, "tail": historyTail}, 30*time.Second); err != nil {
-			return actionDoneMsg{what: "Load transcript", err: err}
-		}
-		return nil
-	})
+	return tea.Batch(seen, models, m.fetchSubagents(id), watch)
 }
 
 func (m *Model) current() *Agent { return m.agentByID(m.selectedID) }
@@ -940,8 +986,16 @@ func (m *Model) refreshViewport() {
 	atBottom := m.follow || m.vp.AtBottom()
 	content := m.render.Render(m.timeline)
 	if strings.TrimSpace(content) == "" && m.current() != nil {
-		content = sMuted.Render("\n  No activity yet.")
+		text := "No activity yet."
+		if m.historyRefreshing {
+			text = "Loading messages…"
+		}
+		if m.historyError != "" {
+			text = "Unable to load messages; retrying…"
+		}
+		content = sMuted.Render("\n  " + text)
 	}
+	content = m.historyPrefix() + content
 	m.vp.SetContent(content)
 	m.vpLines = strings.Split(content, "\n")
 	if !m.sel.dragging {
@@ -1037,6 +1091,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, b := range msg.msgs {
 			cmds = append(cmds, m.handleBridge(b))
 		}
+		if m.transcriptDirty {
+			m.boundTranscript()
+			m.refreshViewport()
+			m.transcriptDirty = false
+		}
 		cmds = append(cmds, waitBridge(m.br))
 		return m, tea.Batch(cmds...)
 
@@ -1045,6 +1104,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.br, m.connected = nil, false
+		m.historyRefreshing = m.streamID != ""
+		m.historyOlderLoading = false
 		return m, tea.Tick(2*time.Second, func(time.Time) tea.Msg { return bridgeRestartMsg{} })
 
 	case updateAvailableMsg:
@@ -1055,6 +1116,17 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.br == nil {
 			return m, m.startBridge()
 		}
+		return m, nil
+
+	case watchRequestErr:
+		if m.br == msg.br && m.watchGen == msg.gen {
+			m.historyError = msg.err.Error()
+			m.refreshViewport()
+		}
+		return m, nil
+
+	case olderHistoryMsg:
+		m.applyOlderHistory(msg)
 		return m, nil
 
 	case actionDoneMsg:
@@ -1137,12 +1209,15 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case subTimelineMsg:
-		if r := m.selSub; r == nil || *r != msg.ref {
+		if r := m.selSub; r == nil || *r != msg.ref || msg.gen != m.watchGen {
 			return m, nil
 		}
 		if msg.err != nil {
+			m.historyRefreshing = false
 			m.setStatus("Subagent transcript: "+msg.err.Error(), true)
+			return m, nil
 		}
+		m.historyReady, m.historyRefreshing = true, false
 		m.timeline = NewTimeline()
 		m.render.Reset()
 		for _, it := range msg.rows {
@@ -1324,7 +1399,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, c
 			}
 			if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
-				m.wheel(msg.Button == tea.MouseButtonWheelUp)
+				up := msg.Button == tea.MouseButtonWheelUp
+				wasTop := m.vp.AtTop()
+				m.wheel(up)
+				if up && (wasTop || m.vp.AtTop()) {
+					return m, m.loadOlder()
+				}
 			}
 			return m, nil
 		}
@@ -1803,6 +1883,8 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.br != nil && !m.connected {
 			return m, m.call("Reconnected", "reconnect", nil)
 		}
+		m.historyCursor = nil // explicitly reload the newest page
+		m.follow = true
 		return m, m.watch()
 	case "S":
 		if m.down && m.local {
@@ -1832,6 +1914,7 @@ func (m *Model) wheel(up bool) {
 }
 
 func (m Model) scroll(key string) (tea.Model, tea.Cmd) {
+	up := key == "pgup" || key == "ctrl+u" || key == "K" || key == "g"
 	switch key {
 	case "pgup":
 		m.vp.ViewUp()
@@ -1851,6 +1934,9 @@ func (m Model) scroll(key string) (tea.Model, tea.Cmd) {
 		m.vp.GotoBottom()
 	}
 	m.follow = m.vp.AtBottom()
+	if up && m.vp.AtTop() {
+		return m, m.loadOlder()
+	}
 	return m, nil
 }
 
@@ -2394,9 +2480,13 @@ func (m Model) footerNotice() string {
 	}
 	switch {
 	case m.down:
-		return sRed.Render(" ● daemon unreachable") + sMuted.Render(" · "+m.hostKey+" · r retry")
+		return sRed.Render(" ● daemon unreachable") + sMuted.Render(" · "+m.hostKey+" · ctrl+r retry")
 	case m.loaded && (!m.connected || (m.connState != "" && m.connState != "connected")):
 		return sYellow.Render(" ● "+orDefault(m.connState, "connecting")+"…") + sMuted.Render(" · "+m.hostKey)
+	case m.historyError != "":
+		return sYellow.Render(" History update failed; retrying…")
+	case m.historyRefreshing && m.historyReady:
+		return sMuted.Render(" Updating messages…")
 	}
 	if !m.prefs.General.KeyboardHints && m.updateAvail != "" {
 		return sBlue.Render(" ↑ "+m.updateAvail+" available") + sMuted.Render(" · "+m.updateHint)

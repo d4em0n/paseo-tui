@@ -15,7 +15,7 @@ PLATFORMS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 win
 
 export PASEO_REF PASEO_COMMIT
 
-.PHONY: all build bridge run test vet fmt fmt-check lint cross release screenshots demo clean distclean help
+.PHONY: all build bridge run test vet fmt fmt-check lint cross ci-artifacts release screenshots demo clean distclean help
 
 all: build ## Build the bridge and the binary (default)
 
@@ -24,7 +24,7 @@ help: ## Show this help
 
 bridge: bridge/dist/paseo-bridge.mjs ## Bundle the Node bridge (fetches Paseo $(PASEO_REF) once)
 
-bridge/dist/paseo-bridge.mjs: bridge/bridge.ts scripts/build-bridge.sh
+bridge/dist/paseo-bridge.mjs: bridge/bridge.ts bridge/timeline-watch.ts scripts/build-bridge.sh
 	./scripts/build-bridge.sh
 
 build: bridge ## Build ./paseo-tui for this machine
@@ -52,6 +52,20 @@ cross: bridge ## Compile every release platform without packaging (a quick porta
 		echo "  $$p"; \
 		CGO_ENABLED=0 GOOS=$${p%/*} GOARCH=$${p#*/} $(GO) build -trimpath -o /dev/null . ; \
 	done
+
+ci-artifacts: bridge ## Cross-compile testable development archives and checksums into dist/ci
+	@mkdir -p $(DIST)/ci
+	@set -e; for p in $(PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; ext=""; [ "$$os" = windows ] && ext=.exe; \
+		name=$(BINARY)_$${os}_$${arch}; stage=$(DIST)/ci-stage/$$name; \
+		mkdir -p "$$stage"; \
+		echo "  $$os/$$arch"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o "$$stage/$(BINARY)$$ext" . ; \
+		cp README.md LICENSE NOTICE "$$stage/"; \
+		if [ "$$os" = windows ]; then (cd "$(DIST)/ci-stage" && zip -qr "../ci/$$name.zip" "$$name"); \
+		else tar -C "$(DIST)/ci-stage" -czf "$(DIST)/ci/$$name.tar.gz" "$$name"; fi; \
+	done
+	@cd $(DIST)/ci && sha256sum *.tar.gz *.zip > SHA256SUMS
 
 release: bridge ## Cross-compile release archives, Linux packages and checksums into dist/
 	@mkdir -p $(DIST)

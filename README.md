@@ -335,3 +335,20 @@ are in the **[changelog](CHANGELOG.md)**.
 ## License
 
 [Apache-2.0](LICENSE). Release binaries embed code from Paseo (also Apache-2.0); see [NOTICE](NOTICE).
+
+
+### Large conversations (fork development build)
+
+Recent messages load in small bounded pages, not by downloading the entire
+session. Use **PageUp** or scroll up at the start of the transcript to load
+earlier messages. Switching back to a recently viewed chat restores its
+messages and scroll position from memory; unchanged chats need no history
+request. Lost connections reconnect automatically while cached messages stay
+visible. Use **Ctrl+R** to return to the newest page or request a reconnect.
+Only a bounded history window is kept in the TUI; the daemon retains the
+full conversation.
+
+The fork's CI workflow publishes development archives for Windows, Linux and
+macOS (amd64 and arm64) in the `paseo-tui-ci` Actions artifact with SHA-256
+checksums. These are not signed upstream releases and do not use upstream
+release signing or publishing credentials.
