@@ -168,6 +168,9 @@ jobs:
       - name: Cross-compile and package CI binaries
         run: make ci-artifacts VERSION="dev-d4em0n-${GITHUB_SHA:0:12}"
 
+      - name: Verify CI binary provenance and checksums
+        run: scripts/verify-ci-artifacts.sh "$GITHUB_SHA"
+
       - name: Upload CI binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

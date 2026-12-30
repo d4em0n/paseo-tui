@@ -4,11 +4,11 @@
 
 **A fast, keyboard-first terminal client for [Paseo](https://github.com/getpaseo/paseo): run and steer your coding agents without leaving the terminal.**
 
-[![CI](https://github.com/emielvangoor/paseo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/emielvangoor/paseo-tui/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/emielvangoor/paseo-tui?sort=semver&color=a99bff)](https://github.com/emielvangoor/paseo-tui/releases/latest)
+[![CI](https://github.com/d4em0n/paseo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/d4em0n/paseo-tui/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/d4em0n/paseo-tui?sort=semver&color=a99bff)](https://github.com/d4em0n/paseo-tui/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-555)
-![Go](https://img.shields.io/github/go-mod/go-version/emielvangoor/paseo-tui)
+![Go](https://img.shields.io/github/go-mod/go-version/d4em0n/paseo-tui)
 
 <img src="docs/demo.gif" alt="A tour of paseo-tui: an agent streaming its work, moving to a finished agent with the details panel and its syntax-highlighted edit diff, the command center jumping to an agent that asks two questions, answering them in one form, slash commands, and the settings panel" width="100%">
 
@@ -62,53 +62,11 @@ It works with your local Paseo daemon or any remote one, over SSH or the network
 
 ## Install
 
-### Package managers (recommended)
+### Fork development builds (recommended)
 
-```sh
-# macOS and Linux: Homebrew
-brew install emielvangoor/tap/paseo-tui
-
-# Debian / Ubuntu, Fedora / RHEL / openSUSE, Alpine: the package from the latest release
-sudo apt install ./paseo-tui_*_amd64.deb      # or: sudo dnf install ./paseo-tui-*.x86_64.rpm
-                                              # or: sudo apk add --allow-untrusted ./paseo-tui_*.apk
-```
-
-```powershell
-# Windows: Scoop
-scoop bucket add emielvangoor https://github.com/emielvangoor/scoop-bucket
-scoop install emielvangoor/paseo-tui
-```
-
-Each new release updates the Homebrew tap and the Scoop bucket automatically. Run
-`brew update && brew upgrade paseo-tui` (plain `brew upgrade` refreshes the tap only once a day) or
-`scoop update paseo-tui`. The `.deb`, `.rpm` and `.apk` files are attached to every
-[release](https://github.com/emielvangoor/paseo-tui/releases/latest).
-
-**Arch Linux:** there's no AUR package yet; see [#8](https://github.com/emielvangoor/paseo-tui/issues/8) if
-you'd like to maintain one. Until then, use the [prebuilt binary](#prebuilt-binaries) (or Homebrew), and
-`paseo-tui update` keeps it current.
-
-### Prebuilt binaries
-
-Download the archive for your platform from the **[latest release](https://github.com/emielvangoor/paseo-tui/releases/latest)**,
-or use a one-liner:
-
-```sh
-# macOS (Apple Silicon)
-curl -fsSL https://github.com/emielvangoor/paseo-tui/releases/latest/download/paseo-tui_darwin_arm64.tar.gz | tar -xz
-sudo mv paseo-tui_darwin_arm64/paseo-tui /usr/local/bin/
-
-# Linux (x86_64; use linux_arm64 on ARM)
-curl -fsSL https://github.com/emielvangoor/paseo-tui/releases/latest/download/paseo-tui_linux_amd64.tar.gz | tar -xz
-sudo mv paseo-tui_linux_amd64/paseo-tui /usr/local/bin/
-```
-
-```powershell
-# Windows (PowerShell)
-Invoke-WebRequest https://github.com/emielvangoor/paseo-tui/releases/latest/download/paseo-tui_windows_amd64.zip -OutFile paseo-tui.zip
-Expand-Archive paseo-tui.zip .
-.\paseo-tui_windows_amd64\paseo-tui.exe
-```
+This fork distributes commit builds from [its main-branch CI](https://github.com/d4em0n/paseo-tui/actions/workflows/ci.yml).
+Download the `paseo-tui-ci` artifact from a main push with successful bridge, lint, cross-build,
+and native tests for your platform (the updater also checks the binary provenance step). The artifact contains these archives and `SHA256SUMS`:
 
 | Platform | Archive |
 |---|---|
@@ -117,32 +75,41 @@ Expand-Archive paseo-tui.zip .
 | Linux, x86_64 / ARM64 | `paseo-tui_linux_amd64.tar.gz` / `paseo-tui_linux_arm64.tar.gz` |
 | Windows, x86_64 / ARM64 | `paseo-tui_windows_amd64.zip` / `paseo-tui_windows_arm64.zip` |
 
-Each release includes `checksums.txt` (SHA-256), and each archive has a signed build provenance
-attestation; see [verifying a release](SECURITY.md#verifying-a-release). The macOS binaries aren't
-notarized: if you download through a browser and macOS blocks the binary, run
-`xattr -d com.apple.quarantine paseo-tui`.
+Verify the archive against the manifest before extracting and installing it.
+CI artifacts expire; use a recent successful main build. Do not install untrusted
+pull-request artifacts. The upstream package-manager distributions are not this fork.
 
 ### Updating
 
-paseo-tui checks for a new release once a day, in the background, and shows `↑ vX.Y.Z available` in the
-footer. To install it:
-
 ```sh
-paseo-tui update           # download, verify and replace this binary
-paseo-tui update --check   # only report whether there's a newer release
+paseo-tui update                  # newest eligible main-branch commit build
+paseo-tui update --check          # check without installing
+paseo-tui update --stable         # latest signed release from this fork, once available
+paseo-tui update --stable --check # check the stable channel
 ```
 
-The update is installed only if the release's checksums carry a valid signature from the paseo-tui
-release key, and the archive matches its checksum. Installed with a package manager? Then `update` tells
-you to use it instead. To turn the check off, pass `--no-update-check` or set
-`PASEO_TUI_NO_UPDATE_CHECK=1`. The check sends nothing beyond a plain request to GitHub's releases API.
+The commit channel selects only verified main push CI builds from `d4em0n/paseo-tui`, never
+upstream packages or pull-request builds. GitHub Actions artifact downloads may require
+a logged-in GitHub CLI (`gh auth login`) or a token with read-only Actions access. The
+updater verifies the artifact digest, archive checksum and binary build identity;
+it replaces the executable atomically, without truncating an in-use binary.
+For root-owned installations on supported Unix systems, it elevates only the final install.
+A fork-specific release signing key and a published signed release are required for
+stable updates; no upstream fallback. See [the fork update policy](docs/fork-updates.md).
+
+Running fork TUI panes watch the local executable for restart prompts; these do not require GitHub polling. After a replacement
+they offer **Restart this pane**; press `y` to reopen the same chat or `n` / Esc to
+postpone. Press `R` or choose **Restart to update** in the command center when ready.
+Unsent drafts, pending actions and open embedded editors delay restart. Other panes
+and server-side agents keep running. The first install of these changes requires
+one manual restart of each old pane.
 
 ### From source
 
 Requires Go (see `go.mod`), Node.js 22.16+ and git.
 
 ```sh
-git clone https://github.com/emielvangoor/paseo-tui.git && cd paseo-tui
+git clone https://github.com/d4em0n/paseo-tui.git && cd paseo-tui
 make            # the first build fetches Paseo's source to build the bridge (a few minutes)
 ./paseo-tui
 ```
@@ -253,6 +220,7 @@ message box: `esc` leaves it, `i` or `enter` goes back in.
 | `alt+j` / `alt+k` · `alt+↓` / `alt+↑` | Scroll the details panel |
 | `A` | Show archived agents |
 | `ctrl+r` · `S` | Reload / reconnect · start the local daemon |
+| `R` | Restart this pane to use an installed update |
 | `?` | All shortcuts |
 | `q` · `ctrl+c` | Quit (asks first; `y`, or the same key again, confirms) |
 
@@ -348,10 +316,7 @@ visible. Use **Ctrl+R** to return to the newest page or request a reconnect.
 Only a bounded history window is kept in the TUI; the daemon retains the
 full conversation.
 
-The fork's CI workflow publishes development archives for Windows, Linux and
-macOS (amd64 and arm64) in the `paseo-tui-ci` Actions artifact with SHA-256
-checksums. These are not signed upstream releases and do not use upstream
-release signing or publishing credentials.
+The fork's CI development archives are separate from signed stable releases and do not use upstream release credentials. See [updating](#updating) for channel details.
 
 
 ### Clickable files and links in Tern
