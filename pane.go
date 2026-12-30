@@ -216,6 +216,10 @@ func (m Model) paneOrigin() (x, y int) {
 // openPane shows this workspace's pane of this kind, starting its program in the
 // workspace's directory when it isn't running yet.
 func (m *Model) openPane(kind paneKind) (tea.Model, tea.Cmd) {
+	if m.tspNative {
+		m.setStatus("Embedded terminal tools are unavailable in native TSP mode; use the default terminal UI", true)
+		return *m, nil
+	}
 	argv, err := paneCommand(kind, m.prefs)
 	if kind == paneFiles && err != nil && strings.TrimSpace(m.prefs.Tools.FileManager) == "" {
 		// no terminal file manager: show the directory in Finder / Explorer / Files instead

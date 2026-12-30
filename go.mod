@@ -15,6 +15,7 @@ require (
 	github.com/charmbracelet/x/xpty v0.1.4
 	github.com/mattn/go-runewidth v0.0.27
 	github.com/rivo/uniseg v0.4.7
+	github.com/stencil-hq/tern/sdk/go/tern v1.0.7
 	github.com/yuin/goldmark v1.7.17
 	golang.org/x/mod v0.43.0
 )

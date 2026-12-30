@@ -129,10 +129,32 @@ make            # the first build fetches Paseo's source to build the bridge (a 
 paseo-tui                              # your local Paseo daemon (~/.paseo)
 paseo-tui --host 192.168.1.20:6767     # a daemon elsewhere: host:port, tcp://, SSH, or a pairing URL
 paseo-tui --home ~/.paseo-work         # another local daemon home
+paseo-tui --tsp                        # experimental native Tern UI (Tern 1.0.7+)
 paseo-tui --version
 ```
 
 Press `?` inside the app for every shortcut.
+
+### Experimental native Tern UI
+
+Launch `paseo-tui --tsp` in a Tern 1.0.7+ pane, optionally with the same
+`--host` or `--home` arguments. It renders native workspace navigation,
+Markdown (including Mermaid/math), tool/diff cards, an editable composer and
+user-selected attachment previews through Tern Surface Protocol. It keeps the
+same Paseo bridge, bounded history/cache, send/queue policy and local-update
+restart flow as the default UI. No webview or separate service is needed.
+On terminals without the required TSP capabilities the app restores the
+terminal and falls back to the normal TUI.
+
+Click a workspace/chat or use keyboard shortcuts. The transcript scrolls
+natively; Page Up/Down moves the transcript and **Load older messages** retrieves
+older history. Tern enhanced clipboard/file-drop works where the client delivers
+supported MIME bytes or paths accessible to the machine running Paseo TUI.
+Image previews are bounded and generated only from explicit draft attachments.
+Untrusted transcript image URLs are not loaded automatically. Embedded
+interactive terminal tools are unavailable in this experimental mode; launch
+without `--tsp` for the complete keyboard-first terminal UI. Some infrequently
+used forms still render as keyboard-operated dialogs.
 
 <table>
 <tr>

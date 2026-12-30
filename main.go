@@ -29,6 +29,7 @@ func main() {
 	home := flag.String("home", "", "local daemon home (default ~/.paseo)")
 	node := flag.String("node", "", "JavaScript runtime for the bridge (default: node on PATH, else Paseo's built-in runtime)")
 	bridge := flag.String("bridge", "", "path to paseo-bridge.mjs (default: the copy embedded in this binary)")
+	nativeTSP := flag.Bool("tsp", false, "use experimental native Tern Surface Protocol UI; falls back to terminal UI when unsupported")
 	showVersion := flag.Bool("version", false, "print version")
 	noUpdateCheck := flag.Bool("no-update-check", false, "don't check for remote updates (local installed-build notice still works; also: "+noCheckEnv+"=1)")
 	flag.Parse()
@@ -72,9 +73,21 @@ func main() {
 			model.startupDone = true
 			model.selectedID = resume.Agent
 		}
-		p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
-		final, err := p.Run()
-		fmt.Print("\x1b]2;\x07") // clear the title after Bubble Tea restores the terminal
+		var final tea.Model
+		var err error
+		startedNative := false
+		if *nativeTSP {
+			final, startedNative, err = runTSPProgram(model)
+			if !startedNative {
+				fmt.Fprintln(os.Stderr, "paseo-tui: native TSP unavailable; using terminal UI:", err)
+				*nativeTSP = false
+			}
+		}
+		if !startedNative {
+			p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
+			final, err = p.Run()
+			fmt.Print("\x1b]2;\x07") // clear the title after Bubble Tea restores the terminal
+		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "paseo-tui:", err)
 			os.Exit(1)

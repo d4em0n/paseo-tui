@@ -166,7 +166,9 @@ type Model struct {
 	state         *uiState
 	hostKey       string
 
-	attachments []string // image files to send with the next message
+	attachments        []string          // image files to send with the next message
+	tspAttachmentBlobs map[string]string // native thumbnails for user-selected draft attachments
+	tspNative          bool              // native renderer cannot display embedded interactive subprocesses
 
 	// subagents
 	subs    map[string]map[string]*ProviderSub // parent agent -> provider subagents
